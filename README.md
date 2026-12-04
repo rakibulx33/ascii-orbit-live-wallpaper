@@ -90,6 +90,12 @@ ascii-orbit uninstall         # removes everything it installed
 
 Settings live in `~/.config/ascii-orbit/config` (fps, brightness, cursor glow, HUD, privacy, colours). Apply changes with `ascii-orbit reload`.
 
+## Settings
+
+Run `ascii-orbit settings` (or open **ascii-orbit Settings** from the app grid) for colours, motion, frame rate, privacy and start/stop. Changes apply live. Needs `python3-gi` and `gir1.2-adw-1` (preinstalled on Ubuntu Desktop). The config file at `~/.config/ascii-orbit/config` still works if you prefer editing by hand.
+
+![Settings window](docs/img/settings.png)
+
 ## Cost
 
 Measured on a 12-core Intel laptop with two 1080p monitors:

@@ -32,6 +32,24 @@ if ! gnome-extensions enable "$UUID" 2>/dev/null; then
     relogin=1
 fi
 
+# Settings window (optional: needs python3-gi + libadwaita, skipped if missing)
+if python3 -c "import gi; gi.require_version('Adw','1'); from gi.repository import Adw" 2>/dev/null; then
+    DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
+    install -Dm755 settings/ascii-orbit-settings.py "$DATA/ascii-orbit/ascii-orbit-settings.py"
+    mkdir -p "$DATA/applications"
+    cat > "$DATA/applications/ascii-orbit-settings.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=ascii-orbit Settings
+Comment=Colours, motion and privacy for the ascii-orbit wallpaper
+Exec=$BIN_DIR/ascii-orbit settings
+Icon=preferences-desktop-wallpaper-symbolic
+Categories=Settings;
+EOF
+else
+    echo "note: settings window skipped (sudo apt install python3-gi gir1.2-adw-1 to enable it)"
+fi
+
 "$BIN_DIR/ascii-orbit" autostart on
 "$BIN_DIR/ascii-orbit" on
 

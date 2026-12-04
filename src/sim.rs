@@ -499,6 +499,10 @@ pub struct Battle {
     pub hover_at: (f32, f32),
     /// pointer (canvas px) while it is live over the desktop
     pub ptr: Option<(f32, f32)>,
+    /// always show the full telemetry panel (config `console = full`)
+    pub console_full: bool,
+    /// animation pace multiplier (config `speed`)
+    pub speed: f32,
     pub cause: &'static str,
 }
 
@@ -560,6 +564,8 @@ impl Battle {
             net_hist: VecDeque::new(),
             hover_at: (0.0, 0.0),
             ptr: None,
+            console_full: false,
+            speed: 1.0,
             cause: "cpu",
         }
     }
@@ -1050,7 +1056,7 @@ impl Battle {
     }
 
     pub fn step(&mut self, dt: f32) -> u32 {
-        self.acc = (self.acc + dt).min(0.35);
+        self.acc = (self.acc + dt * self.speed).min(0.35);
         let mut n = 0;
         while self.acc >= TICK {
             self.acc -= TICK;

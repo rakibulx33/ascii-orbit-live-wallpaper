@@ -17,6 +17,13 @@ hud = on            # system HUD + war log on the right-most monitor
 privacy = off       # off | ips (mask remote IPs) | full (also hide other users' process names)
 monitors = all      # all | primary
 clicks = on         # click the desktop for a shockwave (needs the input group)
+console = mini      # status panel: off | mini | full
+speed = 1.0         # animation pace 0.4 .. 2.0
+spin = 1.0          # planet spin 0 .. 2
+zoom_min = 0.6      # scroll-wheel zoom range
+zoom_max = 1.8
+color_drift = on    # colours slowly circle the hue wheel
+drift_minutes = 4   # minutes per full colour cycle (1 .. 30)
 planet_hi = #8ff5d8
 planet_mid = #2fb5d0
 planet_lo = #6a3fd0
@@ -35,6 +42,11 @@ pub struct Config {
     pub privacy: Privacy,
     pub primary_only: bool,
     pub clicks: bool,
+    pub console_full: bool,
+    pub speed: f32,
+    pub spin: f32,
+    pub zoom: (f32, f32),
+    pub drift: Option<f32>,
     pub planet: [[f32; 3]; 3],
     pub ring: [f32; 3],
 }
@@ -81,6 +93,11 @@ fn parse_inner(text: &str) -> Config {
         privacy: Privacy::Off,
         primary_only: false,
         clicks: true,
+        console_full: false,
+        speed: 1.0,
+        spin: 1.0,
+        zoom: (0.6, 1.8),
+        drift: Some(240.0),
         planet: [[0.56, 0.96, 0.85], [0.18, 0.71, 0.82], [0.42, 0.25, 0.82]],
         ring: [0.95, 0.78, 0.47],
     };
@@ -116,6 +133,26 @@ fn apply(c: &mut Config, text: &str) {
             "bloom" => c.bloom = f(0.0, 1.0).unwrap_or(c.bloom),
             "cursor" => c.cursor = f(0.0, 2.0).unwrap_or(c.cursor),
             "hud" => c.hud = on,
+            "console" => {
+                c.hud = v != "off";
+                c.console_full = v == "full";
+            }
+            "speed" => c.speed = f(0.4, 2.0).unwrap_or(c.speed),
+            "spin" => c.spin = f(0.0, 2.0).unwrap_or(c.spin),
+            "zoom_min" => c.zoom.0 = f(0.3, 1.0).unwrap_or(c.zoom.0),
+            "zoom_max" => c.zoom.1 = f(1.0, 3.0).unwrap_or(c.zoom.1),
+            "color_drift" => {
+                c.drift = if on {
+                    Some(c.drift.unwrap_or(240.0))
+                } else {
+                    None
+                }
+            }
+            "drift_minutes" => {
+                if let (Some(m), Some(_)) = (f(1.0, 30.0), c.drift) {
+                    c.drift = Some(m * 60.0)
+                }
+            }
             "clicks" => c.clicks = on,
             "monitors" => c.primary_only = v == "primary",
             "privacy" => {
@@ -188,5 +225,15 @@ mod tests {
         assert_eq!(c.bloom, 0.3);
         let d = parse(DEFAULTS);
         assert_eq!(d.planet[0], hex("#8ff5d8").unwrap());
+        assert_eq!((d.speed, d.spin, d.zoom), (1.0, 1.0, (0.6, 1.8)));
+        assert_eq!(d.drift, Some(240.0));
+        let c = parse(
+            "console = full\nspeed = 9\nzoom_min = 0.1\ncolor_drift = on\ndrift_minutes = 10",
+        );
+        assert!(c.hud && c.console_full && c.speed == 2.0 && c.zoom.0 == 0.3);
+        assert_eq!(c.drift, Some(600.0));
+        assert_eq!(parse("color_drift = off").drift, None);
+        assert!(!parse("console = off").hud);
+        assert!(parse("hud = on").hud, "old key still works");
     }
 }

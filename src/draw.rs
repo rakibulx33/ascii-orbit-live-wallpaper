@@ -497,7 +497,7 @@ impl Battle {
         let over = self.ptr.is_some_and(|(x, y)| {
             x >= v.hud.0 - 20.0 && x <= v.hud.0 + v.hud.2 && y >= v.hud.1 && y <= v.hud.1 + v.hud.3
         });
-        if over {
+        if over || self.console_full {
             self.hud_full(cv);
         } else {
             self.console(cv);

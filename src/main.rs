@@ -29,6 +29,7 @@ usage:
   ascii-orbit                  run as wallpaper (single instance)
   ascii-orbit on | off | toggle
   ascii-orbit status           running?, fps, own CPU and RAM, environment hints
+  ascii-orbit settings         open the settings window
   ascii-orbit reload           re-read ~/.config/ascii-orbit/config
   ascii-orbit privacy off|ips|full
   ascii-orbit autostart on|off start with your session (no root)
@@ -113,6 +114,7 @@ fn main() {
                 cmd_on()
             }
         }
+        Some("settings") => cmd_settings(),
         Some("reload") => cmd_signal(libc::SIGHUP, "reloaded"),
         Some("status") => cmd_status(),
         Some("privacy") => match a.get(1).map(String::as_str) {
@@ -239,6 +241,33 @@ fn ext_dir() -> PathBuf {
         .join("gnome-shell/extensions/ascii-orbit-pointer@local")
 }
 
+fn settings_script() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let name = "ascii-orbit-settings.py";
+    [
+        exe.parent()?.join(name),
+        config::dir("XDG_DATA_HOME", ".local/share")
+            .join("ascii-orbit")
+            .join(name),
+        exe.parent()?.join("../../settings").join(name),
+    ]
+    .into_iter()
+    .find(|p| p.exists())
+}
+
+fn cmd_settings() -> Result<(), String> {
+    let s = settings_script().ok_or("settings app not found (run install.sh)")?;
+    let st = std::process::Command::new("python3")
+        .arg(s)
+        .status()
+        .map_err(|e| e.to_string())?;
+    if st.success() {
+        Ok(())
+    } else {
+        Err("settings app failed".into())
+    }
+}
+
 fn cmd_status() -> Result<(), String> {
     let pid = running_pid();
     println!(
@@ -343,6 +372,9 @@ fn cmd_uninstall(yes: bool) -> Result<(), String> {
     let mut targets: Vec<PathBuf> = vec![
         autostart_path(),
         ext_dir(),
+        config::dir("XDG_DATA_HOME", ".local/share").join("ascii-orbit"),
+        config::dir("XDG_DATA_HOME", ".local/share")
+            .join("applications/ascii-orbit-settings.desktop"),
         config::path()
             .parent()
             .map(PathBuf::from)
@@ -503,6 +535,9 @@ struct Scene {
     /// planet rotation angle about its own axis, and the ring particles' clock
     spin_ang: f32,
     ring_t: f32,
+    /// config `speed` and `spin` multipliers
+    speed_mul: f32,
+    spin_mul: f32,
     nz: f32,
     txt: [i32; 200],
     /// camera zoom: wheel-set level x hover dwell, eased
@@ -526,6 +561,8 @@ impl Scene {
             spin: 0.04,
             spin_ang: 0.0,
             ring_t: 0.0,
+            speed_mul: 1.0,
+            spin_mul: 1.0,
             nz: 0.30,
             txt: [0; 200],
             zoom: 1.0,
@@ -536,6 +573,7 @@ impl Scene {
 
     /// Smooth the pointer, update the trail, camera parallax and light. Returns (planet centre, ring normal).
     fn step(&mut self, dt: f32, raw: Option<(f32, f32)>, g: &Geo) -> ((f32, f32), [f32; 3]) {
+        let dt = dt * self.speed_mul;
         self.clock += dt;
         let t = self.clock;
         let (target, amt) = match raw {
@@ -574,7 +612,7 @@ impl Scene {
         // the planet turns on its own axis and the ring particles orbit with it.
         // The pointer steers it: right of the planet spins it right, left spins it
         // left, faster the further out. It keeps turning at the last setting.
-        let want = 0.04 + 0.12 * dx.clamp(-1.0, 1.0);
+        let want = (0.04 + 0.12 * dx.clamp(-1.0, 1.0)) * self.spin_mul;
         self.spin += (want - self.spin) * (1.0 - (-dt * 0.6).exp());
         self.spin_ang = (self.spin_ang + self.spin * dt).rem_euclid(std::f32::consts::TAU);
         self.ring_t += dt * self.spin * 10.0; // ring particles: 0.4x the old pace at the default spin
@@ -610,7 +648,9 @@ impl Scene {
         }
         let v = &s.view;
         // colours drift slowly around the hue wheel (full cycle every 4 minutes)
-        let hue = self.clock * std::f32::consts::TAU / 240.0;
+        let hue = cfg
+            .drift
+            .map_or(0.0, |p| self.clock * std::f32::consts::TAU / p);
         gfx::Frame {
             t: self.clock,
             spin: self.spin_ang,
@@ -815,7 +855,7 @@ fn run(o: Opts) -> Result<(), String> {
             }
             // wheel zoom only while the pointer is over bare desktop (never steal app scrolls)
             if wheel != 0 && broker.live && broker.desk {
-                sc.zoom_user = (sc.zoom_user * 1.1f32.powi(wheel)).clamp(0.6, 1.8);
+                sc.zoom_user = (sc.zoom_user * 1.1f32.powi(wheel)).clamp(cfg.zoom.0, cfg.zoom.1);
             }
             if pressed
                 && cfg.clicks
@@ -887,6 +927,8 @@ fn run(o: Opts) -> Result<(), String> {
             r: g.r * sc.zoom,
             ..g.clone()
         };
+        (s.speed, s.console_full) = (cfg.speed, cfg.console_full);
+        (sc.speed_mul, sc.spin_mul) = (cfg.speed, cfg.spin);
         let (c, n) = sc.step(dt, raw, &g);
         s.set_view(view_for(&g, c, n, s.life().scale, sc.spin_ang));
         s.set_hover(if hover_ok { raw } else { None });
