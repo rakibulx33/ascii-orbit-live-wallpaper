@@ -126,6 +126,16 @@ pub enum Privacy {
     Full,
 }
 
+impl Privacy {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Privacy::Ips,
+            2 => Privacy::Full,
+            _ => Privacy::Off,
+        }
+    }
+}
+
 // ---------------------------------------------------------------- parsers
 
 /// (busy, total) jiffies: index 0 = all cpus, then one per core.

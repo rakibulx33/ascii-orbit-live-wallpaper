@@ -19,7 +19,8 @@ use std::collections::VecDeque;
 use std::fs;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const HELP: &str = "\
@@ -748,8 +749,36 @@ fn run(o: Opts) -> Result<(), String> {
     let mut overlay = vec![0u8; (g.cols * g.rows * 4) as usize];
     let brain = brain::Brain::load(Some(state_dir().join("brain.json")));
     let mut s = sim::Battle::new(o.seed.unwrap_or_else(|| std::process::id() as u64), brain);
-    let mut sampler = feed::Sampler::new();
-    sampler.privacy = cfg.privacy;
+    // Sampling runs on its own thread: a slow statvfs (sleeping USB disk, dead network
+    // mount) or a huge /proc scan must never freeze the animation.
+    let priv_cell = Arc::new(AtomicU8::new(cfg.privacy as u8));
+    let sample_pause = Arc::new(AtomicBool::new(false));
+    let sample_us = Arc::new(AtomicU64::new(0));
+    let (tx, rx) = std::sync::mpsc::sync_channel::<feed::Snapshot>(2);
+    {
+        let (pc, sp, su) = (priv_cell.clone(), sample_pause.clone(), sample_us.clone());
+        std::thread::spawn(move || {
+            let mut sampler = feed::Sampler::new();
+            loop {
+                if sp.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(250));
+                    continue;
+                }
+                sampler.privacy = feed::Privacy::from_u8(pc.load(Ordering::Relaxed));
+                let t = Instant::now();
+                let snap = sampler.sample();
+                su.fetch_add(t.elapsed().as_micros() as u64, Ordering::Relaxed);
+                if tx.send(snap).is_err() {
+                    break;
+                }
+                let spent = t.elapsed();
+                std::thread::sleep(Duration::from_secs(1).saturating_sub(spent));
+            }
+        });
+    }
+    if let Ok(snap) = rx.recv_timeout(Duration::from_millis(500)) {
+        s.feed(snap);
+    }
     let mut broker = broker::Broker::new();
     let mut mice = input::Mice::new();
     let mut sc = Scene::new(g.c0);
@@ -757,7 +786,6 @@ fn run(o: Opts) -> Result<(), String> {
     let start = Instant::now();
     let mut last_frame = start;
     let mut next_frame = start;
-    let mut next_sample = start;
     let mut last_motion = start - Duration::from_secs(99);
     let mut last_raw: Option<(i32, i32)> = None;
     let mut desk_at = start;
@@ -774,7 +802,7 @@ fn run(o: Opts) -> Result<(), String> {
         if RELOAD.swap(false, Ordering::Relaxed) {
             let old = cfg.primary_only;
             cfg = config::load();
-            sampler.privacy = cfg.privacy;
+            priv_cell.store(cfg.privacy as u8, Ordering::Relaxed);
             if cfg.primary_only != old {
                 eprintln!("ascii-orbit: 'monitors' applies after restart");
             }
@@ -784,9 +812,9 @@ fn run(o: Opts) -> Result<(), String> {
             broker.paused() || (!broker.live && x_fullscreen && plat.layout.mons.len() == 1);
         if was_paused && !paused {
             last_frame = now; // resume without a time jump
-            next_sample = now;
         }
         was_paused = paused;
+        sample_pause.store(paused, Ordering::Relaxed);
         // ---- governor
         let recent = now.duration_since(last_motion) < Duration::from_secs(4);
         let fps = if paused {
@@ -818,7 +846,7 @@ fn run(o: Opts) -> Result<(), String> {
         // ---- wait for the next frame, a sample, or any input
         let mut deadline = now + Duration::from_secs(30);
         if fps > 0.0 {
-            deadline = deadline.min(next_frame).min(next_sample);
+            deadline = deadline.min(next_frame);
         }
         let mut fds: Vec<libc::pollfd> = Vec::with_capacity(8);
         for fd in [plat.fd()]
@@ -876,12 +904,10 @@ fn run(o: Opts) -> Result<(), String> {
             continue;
         }
         // ---- live data, once per second
-        if now >= next_sample {
-            next_sample = now + Duration::from_secs(1);
-            let snap = sampler.sample();
-            cost[0] += now.elapsed().as_secs_f32() * 1e3;
+        while let Ok(snap) = rx.try_recv() {
             s.feed(snap);
         }
+        cost[0] += sample_us.swap(0, Ordering::Relaxed) as f32 / 1e3;
         if fps <= 0.0 || now < next_frame {
             continue;
         }
