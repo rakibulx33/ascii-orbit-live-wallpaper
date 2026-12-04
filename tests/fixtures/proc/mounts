@@ -1,0 +1,6 @@
+/dev/nvme0n1p2 / ext4 rw,relatime 0 0
+/dev/loop3 /snap/core22/1380 squashfs ro,nodev,relatime 0 0
+/dev/nvme0n1p1 /boot/efi vfat rw,relatime 0 0
+tmpfs /run tmpfs rw 0 0
+/dev/sda1 /media/user/USB ext4 rw 0 0
+/dev/nvme0n1p2 /var/snap/firefox/common/host-hunspell ext4 ro 0 0

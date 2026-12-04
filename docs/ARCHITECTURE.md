@@ -1,0 +1,83 @@
+# Architecture
+
+One Rust binary with a single thread and one `poll()` loop. A small GNOME Shell extension supplies the session state.
+
+```
+main.rs   poll(X11 fd, D-Bus fds, mouse fds, timer)
+ ├─ feed.rs     1 Hz   /proc -> Snapshot (pure parsers + hostility classifier)
+ ├─ broker.rs   async  extension: Pointer / State / OverDesktop, UPower OnBattery
+ ├─ input.rs    opt.   evdev mice: motion wake + click pulse
+ ├─ sim.rs      30 Hz  the war: ships, defenders, rockets, phases, commander AI
+ │   └─ brain.rs        offender history + tactic weights (~/.local/state/ascii-orbit/brain.json)
+ ├─ draw.rs     per tick  RGBA8 overlay: sprites, HUD, tooltip, caption
+ ├─ gfx.rs      per frame GL 3.3: SCENE -> cell field, COMPOSE -> screen
+ └─ platform.rs X11 desktop window + EGL
+```
+
+## Data flow
+
+1. `feed::Sampler::sample()` runs once per second (~3 ms for 400 processes). It reads `/proc/stat`, `meminfo`, `vmstat` (swap I/O and OOM kills), `pressure/*` (PSI), `net/dev`, `mounts` with `statvfs`, `diskstats`, and `/proc/<pid>/stat`.
+   - `/proc/<pid>/io` is read only for the user's own processes that are using CPU.
+   - Every 5 s it also reads `/proc/net/tcp{,6}`. Socket inodes map to pids through `/proc/<pid>/fd`, only for the user's own processes and only for suspicious inodes. Inodes that cannot be mapped are cached so they are not rescanned.
+   - `classify()` is a pure function from vitals to `(Kind, power)`. Power is the process's share of the machine, between 0 and 1. A hostile stays tagged for 5 s after it calms down, so ships do not flicker.
+2. `Battle::feed(snapshot)`:
+   - Computes **pressure** from CPU, memory above 70%, swap I/O, PSI (I/O counts only above its 5-minute baseline) and load.
+   - Updates the planet uniforms: core heat, ring bands, atmosphere.
+   - Reconciles ships by `(pid, starttime)`, so a reused pid is a different ship.
+   - When a ship disappears from the hostile list, that is a kill. It is credited to the defender type that hunts that kind of ship.
+3. `Battle::tick()` runs at a fixed 30 Hz. It handles phases, the commander utility AI (re-planned every second, weights learned from war outcomes), motion, fire, shots, rockets and sparks. It is **deterministic**: it never reads the wall clock or the OS. The same snapshots fed at the same ticks with the same seed produce the same state; a test enforces this.
+4. `Battle::stamp()` writes one texel per character cell into the overlay:
+
+   | Channel | Meaning |
+   |---|---|
+   | R | glyph (ASCII − 32) |
+   | G | palette slot |
+   | B | brightness |
+   | A | flag bit 0: blank the scene under the cell, used for the HUD and tooltips |
+
+   The overlay is uploaded only on frames where the sim ticked.
+5. `Gfx::render()` draws in two passes.
+   - **Pass 1** evaluates the scene once per cell into an RGBA16F texture (`rgb` + glyph id), then generates mipmaps.
+   - **Pass 2** draws each glyph 1:1 from the embedded font atlas, adds bloom from mip levels, tonemaps and dithers.
+
+## Window layering (GNOME, important)
+
+- The window is an X11 (Xwayland) window with `_NET_WM_WINDOW_TYPE_DESKTOP`, no decorations, sticky, and with an **empty input shape** so every click falls through to the desktop.
+- It is mapped with `StackMode::BELOW`.
+- **Never set `_NET_WM_STATE_BELOW`.** Mutter then promotes a DESKTOP window above DING's desktop-icon windows and hides the icons.
+- The extension listens for `restacked` and lowers our window (WM_CLASS `ascii-orbit`, title `ascii-orbit-wallpaper`) whenever it sits above a DING window. It does this at an idle priority lower than DING's own restack.
+- Xlib opens the display (it is dlopen'd) and x11rb uses its XCB connection. NVIDIA's EGL only accepts an Xlib `Display*`.
+- EGL prefers the Mesa vendor through `__EGL_VENDOR_LIBRARY_FILENAMES`. If that fails, the process re-execs once with any vendor, for NVIDIA-only machines.
+
+## Governor
+
+| State | fps |
+|---|---|
+| Locked, idle (5 min), overview, or every monitor fullscreen | 0. The loop sleeps on the bus fd. |
+| Pointer moved in the last 4 s | `fps` (30) |
+| Boot, victory or defeat animation | ≤ 30 |
+| War | ≤ 24 |
+| Calm | `idle_fps` (15) |
+| Any monitor fullscreen | ≤ `idle_fps` |
+| On battery | ≤ `battery_fps` (12) |
+
+`stats.json` (`~/.cache/ascii-orbit/`) records its own costs every 10 s: `ms_sample_per_s`, `ms_sim_per_frame` and `ms_gl_per_frame`.
+
+## Shell extension (`shell-extension/`, D-Bus `local.AsciiOrbit`)
+
+| Member | Returns / does |
+|---|---|
+| `Pointer() -> (x, y, mods)` | Pointer position and modifiers |
+| `State() -> a{sv}` | `fullscreen: ab`, `locked`, `overview`, `idle` |
+| `StateChanged` signal | Pushed on every change, so the wallpaper never has to poll for it |
+| `OverDesktop(x, y) -> b` | Whether that point is bare desktop and not an app, panel or dock |
+| `Stack() -> as` | Debugging: window actors from bottom to top |
+
+GNOME Shell loads changes to the extension only at the next login.
+
+## Invariants worth a test
+
+- Visual only: nothing in the codebase sends signals to other processes. `kill()` exists only for `ascii-orbit off/reload`, and it targets our own pid from the lock file.
+- `cmdline` is never read.
+- Caps: 48 hostiles (12 zombies), 160 shots, 240 sparks, 6 rockets.
+- `Brain` saves are atomic (tmp file + rename). Older formats are kept as `brain.v2.json`.

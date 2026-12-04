@@ -1,0 +1,139 @@
+# ascii-orbit
+
+**Your computer as a planet at war.** A live ASCII wallpaper for GNOME. Your CPU, RAM, disks and network make up the planet. Real processes that hog resources, leak memory, turn into zombies or open suspicious connections attack it as enemy ships. The more of the machine a process eats, the bigger its ship. The OS's own resource management defends the planet.
+
+![war](docs/img/war.png)
+
+Everything on screen comes from your system, read once per second:
+
+| On screen | Is really |
+|---|---|
+| Planet core, 8 glowing wedges | CPU cores. Hot cores glow red, and their text scrolls faster |
+| Bright ring / shimmering band / faint ring | RAM used / page cache / free |
+| Thin outer ring | Swap. It turns red as it fills |
+| Particles flowing around the limb | Network traffic |
+| Moons `(o)` `(O)` | Your disks, with fill level. They flash while busy |
+| **HOG** gunship `=#>` | A process burning CPU for 3 s or more |
+| **LEECH** tanker `(oOOo)` | A process holding more than 3% of RAM, or growing more than 50 MB/min |
+| **MINER** driller `[=V=]` | A process doing disk I/O at more than 5 MB/s |
+| **ZOMBIE** derelict `~x` | A defunct process that nobody reaped |
+| **PHANTOM** `<?>` | A process stuck in uninterruptible I/O (D state) |
+| **INTRUDER** raider `}=>` | A new listener on all interfaces, an inbound session from the internet, or an outbound connection on an unusual port |
+
+Ship size is scout, fighter, frigate, cruiser or dreadnought, set by how much of the machine the process uses. Several processes with the same name fly as a fleet behind the hungriest one. Offenders that keep coming back get a `WANTED xN` tag.
+
+**Defenders**:
+- `<o>` scheduler sentinels: one per idle share of CPU.
+- `o` reclaim drones: free and cached RAM.
+- `{+}` the reaper: launches probe rockets at zombies and phantoms.
+- `[==]` swap barge.
+- `|=|` I/O elevators: they guard busy disks.
+- A firewall arc that faces intruders.
+
+**The war is real.** It starts when the system is under sustained pressure. Pressure combines CPU, memory, PSI stall times and load. A big ship or an intruder also starts a war. Defender fire only knocks down a ship's shield, so a ship dies only when its process really exits or calms down.
+- **Victory**: the pressure stays low for 20 s.
+- **Defeat**: memory is exhausted while swap thrashes, the CPU stays overloaded for 60 s, or the kernel's OOM killer fires.
+
+Every war ends with a report like this:
+
+```
+WAR #12 4m12s VICTORY
+9 neutralized  mvp scheduler
+freed 3.1G ram 140% cpu
+if kill firefox[4821] +1.8G ram
+```
+
+![victory](docs/img/victory.png)
+
+**Hover** over any ship, defender, moon, core wedge or the ring to see what it really is:
+
+![hover](docs/img/hover.png)
+
+## Visual only. Read-only. No root.
+
+ascii-orbit **never kills, renices or signals any process**. "Kills" are animations of what really happened. The "if kill ..." lines are hints for you, nothing more.
+
+It only reads `/proc` and makes no network connections. It never reads command lines, because they can contain passwords and tokens. A small GNOME Shell helper extension shares the pointer position and the fullscreen and lock state with it. That helper is reachable only on your own session bus.
+
+Process names and remote IPs appear on screen. Before you share your screen, run `ascii-orbit privacy ips`, which masks IPs. `ascii-orbit privacy full` also hides other users' process names.
+
+## Install (Ubuntu 24.04 – 26.04, GNOME)
+
+From a release:
+
+```sh
+tar xzf ascii-orbit-*-linux-$(uname -m).tar.gz && cd ascii-orbit-*/
+./install.sh
+```
+
+Or from source, after installing [Rust](https://rustup.rs) and running `sudo apt install libdbus-1-dev pkg-config`:
+
+```sh
+git clone <this repo> && cd ascii-orbit-live-wallpaper
+./install.sh          # builds, installs to ~/.local/bin, starts, enables autostart
+```
+
+The installer does the following:
+- copies the binary to `~/.local/bin`
+- copies the helper extension to `~/.local/share/gnome-shell/extensions/`
+- enables autostart
+- starts the wallpaper
+
+Log out and back in once so GNOME loads the extension. With the `.deb`, run `ascii-orbit autostart on` after installing.
+
+```sh
+ascii-orbit status            # running?, fps, its own CPU/RAM, hints
+ascii-orbit off | on | toggle
+ascii-orbit privacy off|ips|full
+ascii-orbit uninstall         # removes everything it installed
+```
+
+Settings live in `~/.config/ascii-orbit/config` (fps, brightness, cursor glow, HUD, privacy, colours). Apply changes with `ascii-orbit reload`.
+
+## Cost
+
+Measured on a 12-core Intel laptop with two 1080p monitors:
+
+| | Python predecessor | ascii-orbit (Rust) |
+|---|---|---|
+| CPU, idle desktop | 4.4% (15 fps) | ~1.5–2% (15 fps) |
+| RAM (RSS / unique PSS) | 136 MB | 74 MB / 28 MB, mostly the Mesa GL driver |
+| Binary | | 1.6 MB, no runtime dependencies beyond system libs |
+| One `/proc` scan (415 processes) | | ~3 ms per second |
+| Simulation tick (48 ships) | 75 µs | 3.5 µs |
+
+It renders nothing while the screen is locked or idle, during the overview, or when every monitor is fullscreen. With one monitor fullscreen it drops to its idle frame rate. On battery it caps at 12 fps. On hybrid-GPU laptops it stays on the integrated GPU.
+
+## Works without
+
+| Missing | What happens |
+|---|---|
+| The helper extension | Hover only works over the desktop. Pausing uses X11 fullscreen hints. Everything else works. |
+| Membership in the `input` group (most users) | Click shockwaves are off. Motion wake uses pointer polling instead. |
+| UPower | It assumes AC power. |
+| Root | Other users' processes show partial info: no I/O, no socket owner. |
+
+It needs X11 or Xwayland (on by default in GNOME) and OpenGL 3.3. Flatpak and Snap are not supported because their sandboxes hide the host's `/proc` and the desktop window layer.
+
+## FAQ
+
+**Why is `gnome-shell` a HOG?** It is using CPU, usually because it is compositing video or animations. The wallpaper shows the truth, including about the desktop itself.
+
+**My machine is idle but it says WAR.** Look at the HUD. Usual causes are high memory use, swap activity, or a burst of I/O stalls (`psi`). Hover the core and the ring for numbers.
+
+**Does it slow my computer down?** See *Cost*. Its own usage appears at the bottom of the HUD as `observer (self)`.
+
+## Development
+
+```sh
+cargo test                                   # parsers, classifier, war logic, HUD, determinism
+ascii-orbit record /tmp/live.jsonl 90        # capture live data
+tools/stress.sh all                          # harmless named threats: cpu, mem, zombies, listener, io
+ascii-orbit --snap out.png --replay tests/fixtures/war.jsonl --until war+20 --ptr 276,712
+```
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+GPL-3.0-or-later. The glyph atlas is rendered from JetBrains Mono (Apache-2.0); see `assets/README.md`.

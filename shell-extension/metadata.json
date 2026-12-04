@@ -1,0 +1,17 @@
+{
+  "uuid": "ascii-orbit-pointer@local",
+  "name": "ASCII Orbit state broker",
+  "description": "Pointer, click targets and session state (fullscreen, lock, overview, idle) on the session bus (local.AsciiOrbit) for the ascii-orbit live wallpaper. Read-only; exposes nothing outside your session.",
+  "shell-version": [
+    "46",
+    "47",
+    "48",
+    "49",
+    "50"
+  ],
+  "session-modes": [
+    "user",
+    "unlock-dialog"
+  ],
+  "version": 3
+}
