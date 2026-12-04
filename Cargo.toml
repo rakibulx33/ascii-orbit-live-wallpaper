@@ -5,6 +5,8 @@ edition = "2024"
 description = "Live ASCII wallpaper: your computer as a planet at war with its own processes"
 license = "GPL-3.0-or-later"
 readme = "README.md"
+repository = "https://github.com/rakibulx33/ascii-orbit-live-wallpaper"
+homepage = "https://github.com/rakibulx33/ascii-orbit-live-wallpaper"
 keywords = ["wallpaper", "gnome", "ascii", "system-monitor"]
 categories = ["visualization", "command-line-utilities"]
 
