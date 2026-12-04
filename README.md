@@ -69,30 +69,30 @@ tar xzf ascii-orbit-*-linux-$(uname -m).tar.gz && cd ascii-orbit-*/
 Or from source, after installing [Rust](https://rustup.rs) and running `sudo apt install libdbus-1-dev pkg-config`:
 
 ```sh
-git clone <this repo> && cd ascii-orbit-live-wallpaper
+git clone https://github.com/rakibulx33/ascii-orbit-live-wallpaper && cd ascii-orbit-live-wallpaper # cd ascii-orbit-live-wallpaper
 ./install.sh          # builds, installs to ~/.local/bin, starts, enables autostart
 ```
 
 The installer does the following:
 - copies the binary to `~/.local/bin`
 - copies the helper extension to `~/.local/share/gnome-shell/extensions/`
+- installs the settings window (if python3-gi and libadwaita are present)
 - enables autostart
 - starts the wallpaper
 
 Log out and back in once so GNOME loads the extension. With the `.deb`, run `ascii-orbit autostart on` after installing.
 
 ```sh
+ascii-orbit settings          # settings window
 ascii-orbit status            # running?, fps, its own CPU/RAM, hints
 ascii-orbit off | on | toggle
 ascii-orbit privacy off|ips|full
 ascii-orbit uninstall         # removes everything it installed
 ```
 
-Settings live in `~/.config/ascii-orbit/config` (fps, brightness, cursor glow, HUD, privacy, colours). Apply changes with `ascii-orbit reload`.
-
 ## Settings
 
-Run `ascii-orbit settings` (or open **ascii-orbit Settings** from the app grid) for colours, motion, frame rate, privacy and start/stop. Changes apply live. Needs `python3-gi` and `gir1.2-adw-1` (preinstalled on Ubuntu Desktop). The config file at `~/.config/ascii-orbit/config` still works if you prefer editing by hand.
+Run `ascii-orbit settings` (or open **ascii-orbit Settings** from the app grid) for colours, motion, frame rate, privacy and start/stop. Changes apply live. Needs `python3-gi` and `gir1.2-adw-1` (preinstalled on Ubuntu Desktop). Everything is stored in `~/.config/ascii-orbit/config`; you can edit it by hand and apply with `ascii-orbit reload`.
 
 ![Settings window](docs/img/settings.png)
 
