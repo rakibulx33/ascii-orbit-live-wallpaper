@@ -69,7 +69,7 @@ tar xzf ascii-orbit-*-linux-$(uname -m).tar.gz && cd ascii-orbit-*/
 Or from source, after installing [Rust](https://rustup.rs) and running `sudo apt install libdbus-1-dev pkg-config`:
 
 ```sh
-git clone https://github.com/rakibulx33/ascii-orbit-live-wallpaper && cd ascii-orbit-live-wallpaper # cd ascii-orbit-live-wallpaper
+git clone https://github.com/rakibulx33/ascii-orbit-live-wallpaper && cd ascii-orbit-live-wallpaper
 ./install.sh          # builds, installs to ~/.local/bin, starts, enables autostart
 ```
 
