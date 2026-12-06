@@ -28,9 +28,10 @@ jobs:
           cargo deb --no-build
           arch=$(uname -m)
           name=ascii-orbit-${GITHUB_REF_NAME}-linux-$arch
-          mkdir -p $name/shell-extension
+          mkdir -p $name/shell-extension $name/settings
           cp target/release/ascii-orbit install.sh README.md LICENSE $name/
           cp shell-extension/* $name/shell-extension/
+          cp settings/ascii-orbit-settings.py $name/settings/
           tar czf $name.tar.gz $name
           cp target/debian/*.deb .
           sha256sum *.tar.gz *.deb > SHA256SUMS-$arch

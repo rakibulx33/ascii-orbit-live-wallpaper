@@ -268,6 +268,7 @@ fn settings_script() -> Option<PathBuf> {
             .join("ascii-orbit")
             .join(name),
         exe.parent()?.join("../../settings").join(name),
+        PathBuf::from("/usr/share/ascii-orbit").join(name), // .deb
     ]
     .into_iter()
     .find(|p| p.exists())

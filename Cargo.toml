@@ -1,6 +1,6 @@
 [package]
 name = "ascii-orbit"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Live ASCII wallpaper: your computer as a planet at war with its own processes"
 license = "GPL-3.0-or-later"
@@ -32,14 +32,17 @@ strip = true
 maintainer = "ascii-orbit contributors"
 section = "x11"
 extended-description = """\
-A live ASCII wallpaper for GNOME where your computer is a planet at war. \
-CPU, RAM, swap, disks and network shape the planet; resource-hungry, zombie, \
-stuck and network-suspicious processes attack it as ships. Visual only: it \
-never kills or changes a process. Run `ascii-orbit autostart on` after installing."""
+A live ASCII wallpaper for GNOME where your computer is a solar system at war, \
+filmed by a 3D camera. The CPU is the star, RAM a ringed planet, disks its moons, \
+the network a wormhole gate; resource-hungry, zombie, stuck and network-suspicious \
+processes attack them as ships. Visual only: it never kills or changes a process. \
+Run `ascii-orbit autostart on` after installing."""
 depends = "libdbus-1-3, libegl1, libx11-6, libx11-xcb1, libxcb1"
+recommends = "python3-gi, gir1.2-adw-1"
 assets = [
     ["target/release/ascii-orbit", "usr/bin/", "755"],
     ["shell-extension/extension.js", "usr/share/gnome-shell/extensions/ascii-orbit-pointer@local/", "644"],
     ["shell-extension/metadata.json", "usr/share/gnome-shell/extensions/ascii-orbit-pointer@local/", "644"],
     ["README.md", "usr/share/doc/ascii-orbit/", "644"],
+    ["settings/ascii-orbit-settings.py", "usr/share/ascii-orbit/", "755"],
 ]
