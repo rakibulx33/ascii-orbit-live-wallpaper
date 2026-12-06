@@ -321,6 +321,30 @@ pub struct WarStats {
     pub report: Vec<String>,
 }
 
+/// A world's name tag: leader line from the limb, a headline and a detail line.
+#[derive(Clone, Debug, Default)]
+pub struct Label {
+    pub x: f32,
+    pub y: f32,
+    /// the world's radius on screen (px): the leader starts at its limb
+    pub r: f32,
+    pub head: String,
+    pub sub: String,
+    pub pal: u8,
+}
+
+/// Camera-side decorations the main loop hands to the overlay each frame.
+#[derive(Clone, Debug, Default)]
+pub struct Deco {
+    pub labels: Vec<Label>,
+    /// shot title card (text, 0..1 visibility), drawn low on the primary screen
+    pub title: Option<(String, f32)>,
+    pub title_at: (f32, f32),
+    /// top-down minimap: (x, z in -1..1, glyph, palette), and the camera (x, z, heading)
+    pub orrery: Vec<(f32, f32, u8, u8)>,
+    pub orrery_cam: Option<(f32, f32, f32)>,
+}
+
 /// Screen geometry the sim needs (all px, canvas-relative).
 #[derive(Clone, Debug)]
 pub struct View {
@@ -339,6 +363,11 @@ pub struct View {
     pub hud: (f32, f32, f32, f32),
     /// planet's rotation about its own axis (rad); the core wedges turn with the surface
     pub spin: f32,
+    /// the other worlds on screen: (x, y, radius px); radius 0 = behind the camera
+    pub star: (f32, f32, f32),
+    pub gate: (f32, f32, f32),
+    /// disk moons: (x, y, depth toward the viewer relative to the planet centre in px, radius px)
+    pub moon_at: Vec<(f32, f32, f32, f32)>,
 }
 
 impl View {
@@ -376,7 +405,33 @@ impl View {
             rows: (h / cell.1) as usize,
             hud: (w - 360.0, 40.0, 340.0, h - 120.0),
             spin: 0.0,
+            star: (0.0, 0.0, 0.0),
+            gate: (0.0, 0.0, 0.0),
+            moon_at: Vec::new(),
         }
+    }
+    fn on_screen(&self, b: (f32, f32, f32)) -> bool {
+        b.2 > 0.0 && b.0 > 0.0 && b.0 < self.w && b.1 > 0.0 && b.1 < self.h
+    }
+    /// The world a kind of ship lives around: hogs circle the star (CPU), intruders
+    /// guard the gate (network), the rest the planet. Falls back to the planet
+    /// when that world is off screen. Returns (centre, lane scale px).
+    pub fn home(&self, k: Kind) -> ((f32, f32), f32) {
+        let clamp = |r: f32| r.clamp(26.0, self.h * 0.16);
+        match k {
+            Kind::Hog if self.on_screen(self.star) => {
+                ((self.star.0, self.star.1), clamp(self.star.2 * 0.62))
+            }
+            Kind::Intruder if self.on_screen(self.gate) => {
+                ((self.gate.0, self.gate.1), clamp(self.gate.2 * 0.42))
+            }
+            _ => (self.c, clamp(self.r)),
+        }
+    }
+    /// Where new hostiles come from: out of the wormhole gate, or deep space.
+    pub fn gate_mouth(&self) -> Option<(f32, f32)> {
+        self.on_screen(self.gate)
+            .then_some((self.gate.0, self.gate.1))
     }
     /// Point on the ring plane at radius r (px) and angle th: (screen x, screen y, depth z toward viewer).
     pub fn plane_pt(&self, r: f32, th: f32) -> (f32, f32, f32) {
@@ -396,10 +451,10 @@ impl View {
     }
     /// Screen-space ellipse around the planet where ships hold position.
     pub fn space_pt(&self, rad: f32, ang: f32) -> (f32, f32) {
-        (
-            self.c.0 + ang.cos() * rad,
-            self.c.1 + ang.sin() * rad * 0.46,
-        )
+        self.space_at(self.c, rad, ang)
+    }
+    pub fn space_at(&self, c: (f32, f32), rad: f32, ang: f32) -> (f32, f32) {
+        (c.0 + ang.cos() * rad, c.1 + ang.sin() * rad * 0.46)
     }
     pub fn edge_pt(&self, ang: f32) -> (f32, f32) {
         let (dx, dy) = (ang.cos(), ang.sin());
@@ -504,6 +559,8 @@ pub struct Battle {
     /// animation pace multiplier (config `speed`)
     pub speed: f32,
     pub cause: &'static str,
+    /// labels, title card, minimap: set by the camera each frame
+    pub deco: Deco,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -567,6 +624,7 @@ impl Battle {
             console_full: false,
             speed: 1.0,
             cause: "cpu",
+            deco: Deco::default(),
         }
     }
 
@@ -727,7 +785,13 @@ impl Battle {
             let ang = center + self.rng.range(-spread, spread);
             let arriving = self.has_snap && self.ticks > 0;
             let (mut x, mut y) = self.view.edge_pt(ang);
-            if arriving {
+            if arriving && let Some(g) = self.view.gate_mouth() {
+                // everything comes in through the wormhole gate
+                (x, y) = (
+                    g.0 + self.rng.range(-20.0, 20.0),
+                    g.1 + self.rng.range(-12.0, 12.0),
+                );
+            } else if arriving {
                 // appears as a small planet just inside the visible edge of deep space
                 let v = &self.view;
                 x = (x + (v.c.0 - x) * 0.18).clamp(50.0, (v.hud.0 - 60.0).max(120.0));
@@ -1315,6 +1379,12 @@ impl Battle {
     pub fn drain_point(&self, s: &Ship) -> Option<(f32, f32)> {
         let v = &self.view;
         match s.h.kind {
+            Kind::Hog if v.on_screen(v.star) => {
+                // feeds on the star (CPU): the limb facing the ship
+                let a = (s.y - v.star.1).atan2(s.x - v.star.0);
+                Some((v.star.0 + a.cos() * v.star.2, v.star.1 + a.sin() * v.star.2))
+            }
+            Kind::Intruder if v.on_screen(v.gate) => Some((v.gate.0, v.gate.1)),
             Kind::Hog => {
                 // the wedge of the core this process last ran on (same mapping as the shader)
                 let n = self.snap.cores.len().max(1);
@@ -1375,10 +1445,12 @@ impl Battle {
         let v = self.view.clone();
         let t = self.t;
         // moons orbit slowly on the ring plane
-        for m in &mut self.moons {
+        for (i, m) in self.moons.iter_mut().enumerate() {
             m.ang += TICK * 0.035;
-            let (x, y, z) = v.plane_pt(v.r * 2.85, m.ang);
-            (m.x, m.y, m.z) = (x, y, z);
+            (m.x, m.y, m.z) = match v.moon_at.get(i) {
+                Some(&(x, y, z, _)) => (x, y, z),
+                None => v.plane_pt(v.r * 2.85, m.ang),
+            };
         }
         // ships
         let leaders: HashMap<Key, Pose> = self
@@ -1406,7 +1478,7 @@ impl Battle {
         }
         let mut warps: Vec<(f32, f32)> = Vec::new();
         let sc = v.r / 232.0; // speeds are tuned for a 232 px planet
-        let gm = 15.0 * (2.7 * v.r).powi(2); // gentle gravity: ~15 px/s^2 at the lanes
+        let gm = 15.0 * (2.7 * v.r.clamp(26.0, v.h * 0.16)).powi(2); // ~15 px/s^2 at the lanes
         for s in &mut self.ships {
             s.warp = (s.warp - TICK).max(0.0);
             if s.dying > 0.0 {
@@ -1425,7 +1497,8 @@ impl Battle {
                 0.0
             };
             s.ang = center + spread * u + 0.05 * (t * 0.2 + s.h.pid as f32).sin();
-            let rad = v.r * (2.7 + 0.22 * s.tier() as f32 + 0.4 * (slot % 2) as f32) * far;
+            let (hc, hr) = v.home(s.h.kind);
+            let rad = hr * (2.7 + 0.22 * s.tier() as f32 + 0.4 * (slot % 2) as f32) * far;
             let mut goal_v = (0.0, 0.0);
             let mut goal = match s.h.kind {
                 Kind::Miner => match self.moons.iter().max_by(|a, b| a.io.total_cmp(&b.io)) {
@@ -1433,9 +1506,9 @@ impl Battle {
                         m.x + s.ang.cos() * 70.0,
                         m.y - 26.0 - 22.0 * (slot % 3) as f32,
                     ),
-                    None => v.space_pt(rad, s.ang),
+                    None => v.space_at(hc, rad, s.ang),
                 },
-                _ => v.space_pt(rad, s.ang),
+                _ => v.space_at(hc, rad, s.ang),
             };
             if let Some(&(lx, ly, lvx, lvy, lf)) = s.leader.and_then(|k| leaders.get(&k)) {
                 let row = (s.slot as f32 / 4.0).ceil();
@@ -1450,7 +1523,7 @@ impl Battle {
             if s.scout > 0.0 {
                 // deep space: a slow drift toward the planet while it is measured
                 s.scout -= TICK;
-                let (dx, dy) = (v.c.0 - s.x, v.c.1 - s.y);
+                let (dx, dy) = (hc.0 - s.x, hc.1 - s.y);
                 let d = (dx * dx + dy * dy).sqrt().max(1.0);
                 (s.vx, s.vy) = (dx / d * 8.0 * sc, dy / d * 8.0 * sc);
                 s.x += s.vx * TICK;
@@ -1478,9 +1551,9 @@ impl Battle {
             );
             (s.vx, s.vy) = nv;
             s.thrust = burn;
-            // gravity: the planet pulls; the engines hold station against it
-            let (cx, cy) = (v.c.0 - s.x, v.c.1 - s.y);
-            let r2 = (cx * cx + cy * cy).max(v.r * v.r);
+            // gravity: the home world pulls; the engines hold station against it
+            let (cx, cy) = (hc.0 - s.x, hc.1 - s.y);
+            let r2 = (cx * cx + cy * cy).max(hr * hr);
             let r = r2.sqrt();
             let g = gm / r2;
             s.vx += cx / r * g * TICK;

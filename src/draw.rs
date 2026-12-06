@@ -223,7 +223,7 @@ fn bar(frac: f32, n: usize) -> String {
     format!("[{}{}]", "#".repeat(k), ".".repeat(n - k))
 }
 
-fn rate(b: f32) -> String {
+pub fn rate(b: f32) -> String {
     if b >= 1048576.0 {
         format!("{:.1}M/s", b / 1048576.0)
     } else if b >= 1024.0 {
@@ -304,14 +304,17 @@ impl Battle {
                 continue;
             }
             let (center, _, far) = lane(kind);
-            let (x, y) = v.space_pt(v.r * 4.1 * far, center);
+            let (hc, hr) = v.home(kind);
+            let (x, y) = v.space_at(hc, hr * 4.1 * far, center);
             let x = x.clamp(80.0, (v.hud.0 - 80.0).max(160.0));
             let y = y.clamp(30.0, v.h - 40.0);
             cv.label(x, y, emblem, kind_pal(kind), 0.28 + 0.06 * (t * 0.8).sin());
         }
         // ---- disk moons
-        for m in &self.moons {
-            if v.occluded(m.x, m.y, m.z) {
+        for (i, m) in self.moons.iter().enumerate() {
+            // the 3D moon is drawn by the scene; the glyph only marks it when it is tiny
+            let big = v.moon_at.get(i).is_some_and(|p| p.3 > v.cw * 0.9);
+            if big || v.occluded(m.x, m.y, m.z) {
                 continue;
             }
             let used = if m.total > 0 {
@@ -483,11 +486,85 @@ impl Battle {
         for s in &self.sparks {
             cv.put(s.x, s.y, s.glyph, s.pal, (s.ttl * 1.6).min(1.0));
         }
+        self.deco(&mut cv, hud);
         if hud {
             self.hud(&mut cv);
         }
         if let Some(h) = self.hover {
             self.tooltip(&mut cv, h);
+        }
+    }
+
+    /// World labels (leader line + two quiet lines), the shot title card, the orrery.
+    fn deco(&self, cv: &mut Canvas, hud: bool) {
+        let d = &self.deco;
+        let v = &self.view;
+        for l in &d.labels {
+            // leader: from the limb up and out at 45 degrees, then a short shelf
+            let (ux, uy) = (
+                std::f32::consts::FRAC_1_SQRT_2,
+                -std::f32::consts::FRAC_1_SQRT_2,
+            );
+            let len = (v.ch * 2.6).max(l.r * 0.25);
+            let (x0, y0) = (l.x + ux * (l.r + v.cw), l.y + uy * (l.r + v.ch * 0.5));
+            let steps = (len / v.ch) as i32;
+            for k in 0..steps {
+                let f = k as f32 * v.ch;
+                cv.put(x0 + ux * f * 1.0, y0 + uy * f, b'/', P_HUD_DIM, 0.42);
+            }
+            let (x1, y1) = (x0 + ux * len, y0 + uy * len);
+            let c = (x1 / v.cw).floor() as i32;
+            let r = (y1 / v.ch).floor() as i32;
+            let w = l.head.len().max(l.sub.len()) as i32;
+            for i in 0..w + 1 {
+                cv.cell(c + i, r + 1, b'-', P_HUD_DIM, 0.35);
+            }
+            cv.text(c + 1, r - 1, &l.head, l.pal, 0.95, true);
+            cv.text(c + 1, r, &l.sub, P_HUD_DIM, 0.75, true);
+        }
+        if let Some((txt, a)) = &d.title
+            && *a > 0.02
+        {
+            let (x, y) = d.title_at;
+            let w = txt.len() + 6;
+            let c = (x / v.cw).floor() as i32 - w as i32 / 2;
+            let r = (y / v.ch).floor() as i32;
+            let rule: String = "-".repeat(w);
+            cv.text(c, r - 1, &rule, P_HUD_DIM, 0.35 * a, false);
+            cv.text(c, r, &format!("<>  {txt}"), P_HUD, 0.9 * a, true);
+            cv.text(c, r + 1, &rule, P_HUD_DIM, 0.35 * a, false);
+        }
+        if hud && self.console_full && !d.orrery.is_empty() {
+            // top-down map of the system in the console's corner
+            let (w, h) = (23i32, 11i32);
+            let c0 = (v.hud.0 / v.cw) as i32 + 2;
+            let r0 = ((v.hud.1 + v.hud.3) / v.ch) as i32 - h - 2;
+            let at = |x: f32, z: f32| {
+                (
+                    c0 + ((x * 0.5 + 0.5) * (w - 1) as f32).round() as i32,
+                    r0 + ((z * 0.5 + 0.5) * (h - 1) as f32).round() as i32,
+                )
+            };
+            for k in 0..48 {
+                let a = k as f32 / 48.0 * std::f32::consts::TAU;
+                let (c, r) = at(a.cos() * 0.5, a.sin() * 0.5);
+                cv.cell(c, r, b'.', P_HUD_DIM, 0.3);
+            }
+            for &(x, z, g, p) in &d.orrery {
+                let (c, r) = at(x, z);
+                cv.cell(c, r, g, p, 0.9);
+            }
+            if let Some((x, z, hd)) = d.orrery_cam {
+                let (c, r) = at(x, z);
+                let g = match ((hd / std::f32::consts::FRAC_PI_2).round() as i32).rem_euclid(4) {
+                    0 => b'>',
+                    1 => b'v',
+                    2 => b'<',
+                    _ => b'^',
+                };
+                cv.cell(c, r, g, P_DEF_HI, 1.0);
+            }
+            cv.text(c0, r0 + h, "system", P_HUD_DIM, 0.5, false);
         }
     }
 
@@ -963,7 +1040,7 @@ fn arc(cv: &mut Canvas, v: &View, ang: f32, r: f32, span: f32, pal: u8, bright: 
     }
 }
 
-fn short_path(p: &str) -> String {
+pub fn short_path(p: &str) -> String {
     if p.len() <= 10 {
         p.to_string()
     } else {

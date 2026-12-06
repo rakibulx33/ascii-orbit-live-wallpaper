@@ -7,6 +7,7 @@
 
 mod brain;
 mod broker;
+mod cam;
 mod config;
 mod draw;
 mod feed;
@@ -39,6 +40,8 @@ usage:
 
 dev / screenshots:
   --snap out.png [--replay f.jsonl] [--until war+30|calm|120] [--seed N] [--ptr X,Y] [--t S]
+         [--shot tour|ringplane|battle|topdown|starclose|gatewatch|moonfly|pullback]
+         [--cam YAW,PITCH,DIST [--focus planet|star|gate|moon]]
   record f.jsonl [SECS]        sample live data headless (for --replay, bug reports)
 ";
 
@@ -76,6 +79,10 @@ struct Opts {
     seed: Option<u64>,
     ptr: Option<(f32, f32)>,
     t: Option<f32>,
+    /// snapshot camera: a director shot name, or yaw,pitch,dist around a body
+    shot: Option<String>,
+    cam: Option<(f32, f32, f32)>,
+    focus: Option<String>,
 }
 
 fn parse_opts(a: &[String]) -> Result<Opts, String> {
@@ -89,6 +96,16 @@ fn parse_opts(a: &[String]) -> Result<Opts, String> {
             "--until" => o.until = Some(v()?),
             "--seed" => o.seed = Some(v()?.parse().map_err(|_| "--seed N")?),
             "--t" => o.t = Some(v()?.parse().map_err(|_| "--t SECONDS")?),
+            "--shot" => o.shot = Some(v()?),
+            "--focus" => o.focus = Some(v()?),
+            "--cam" => {
+                let s = v()?;
+                let p: Vec<f32> = s.split(',').filter_map(|x| x.parse().ok()).collect();
+                let [y, p, d] = p[..] else {
+                    return Err("--cam YAW,PITCH,DIST (radians, radians, world units)".into());
+                };
+                o.cam = Some((y, p, d));
+            }
             "--ptr" => {
                 let s = v()?;
                 let (x, y) = s.split_once(',').ok_or("--ptr X,Y")?;
@@ -426,7 +443,8 @@ struct Geo {
     w: f32,
     h: f32,
     c0: (f32, f32),
-    r: f32,
+    /// primary monitor height (px): sets the camera's focal length
+    ph: f32,
     sc: i32,
     cols: i32,
     rows: i32,
@@ -464,7 +482,7 @@ fn geometry(l: &platform::Layout) -> Geo {
         w,
         h,
         c0,
-        r: 0.215 * pm.h as f32,
+        ph: pm.h as f32,
         sc,
         cols: l.canvas.w / cw,
         rows: l.canvas.h / ch,
@@ -522,6 +540,26 @@ fn palette() -> [[f32; 3]; 16] {
     ]
 }
 
+/// What the camera needs to know from the loop each frame.
+struct Steer {
+    /// pointer as a joystick (-1..1, -1..1) while the user steers
+    user: Option<(f32, f32)>,
+    mood: cam::Mood,
+    ships: bool,
+    /// slower camera drift when idle / on battery / behind a fullscreen app
+    pace: f32,
+    /// live process count (comets mark bursts of new processes)
+    procs: u32,
+}
+
+struct Comet {
+    born: f32,
+    from: cam::V3,
+    vel: cam::V3,
+}
+
+const COMET_LIFE: f32 = 5.0;
+
 struct Scene {
     clock: f32,
     ptr: (f32, f32),
@@ -529,51 +567,58 @@ struct Scene {
     trail: VecDeque<[f32; 3]>,
     last_trail: f32,
     pulse: [f32; 3],
-    light: [f32; 3],
-    roll: f32,
-    /// planet spin rate (rad/s), eased toward what the pointer asks for
-    spin: f32,
     /// planet rotation angle about its own axis, and the ring particles' clock
     spin_ang: f32,
     ring_t: f32,
     /// config `speed` and `spin` multipliers
     speed_mul: f32,
     spin_mul: f32,
-    nz: f32,
     txt: [i32; 200],
-    /// camera zoom: wheel-set level x hover dwell, eased
+    /// camera zoom: wheel-set level x hover dwell, eased (> 1 = closer)
     zoom: f32,
     zoom_user: f32,
     /// 0 healthy .. 1 critical, eased; tints the planet
     stress: f32,
+    /// orbital clock of the solar system
+    orbit_t: f32,
+    rig: cam::Rig,
+    world: cam::World,
+    cam: cam::Cam,
+    comets: Vec<Comet>,
+    last_procs: u32,
 }
 
 impl Scene {
-    fn new(c0: (f32, f32)) -> Scene {
+    fn new(g: &Geo, seed: u64) -> Scene {
+        let world = cam::World::at(0.0, 0);
+        let rig = cam::Rig::new(&world, seed);
+        let cam = rig.cam(g.c0, g.ph);
         Scene {
             clock: 0.0,
-            ptr: (c0.0 + 500.0, c0.1 - 120.0),
+            ptr: (g.c0.0 + 500.0, g.c0.1 - 120.0),
             ptr_amt: 0.0,
             trail: VecDeque::new(),
             last_trail: 0.0,
             pulse: [0.0, 0.0, -1.0],
-            light: [0.45, 0.30, 0.78],
-            roll: 14.0,
-            spin: 0.04,
             spin_ang: 0.0,
             ring_t: 0.0,
             speed_mul: 1.0,
             spin_mul: 1.0,
-            nz: 0.30,
             txt: [0; 200],
             zoom: 1.0,
             zoom_user: 1.0,
             stress: 0.0,
+            orbit_t: 0.0,
+            rig,
+            world,
+            cam,
+            comets: Vec::new(),
+            last_procs: 0,
         }
     }
 
-    /// Smooth the pointer, update the trail, camera parallax and light. Returns (planet centre, ring normal).
-    fn step(&mut self, dt: f32, raw: Option<(f32, f32)>, g: &Geo) -> ((f32, f32), [f32; 3]) {
+    /// Smooth the pointer and trail, turn the planet, move the worlds and the camera.
+    fn step(&mut self, dt: f32, raw: Option<(f32, f32)>, g: &Geo, st: &Steer, moons: usize) {
         let dt = dt * self.speed_mul;
         self.clock += dt;
         let t = self.clock;
@@ -604,40 +649,78 @@ impl Scene {
         while self.trail.front().is_some_and(|p| t - p[2] > 2.4) || self.trail.len() > 24 {
             self.trail.pop_front();
         }
-        let dx = ((self.ptr.0 - g.c0.0) / 1920.0).clamp(-1.5, 1.5);
-        let dy = ((self.ptr.1 - g.c0.1) / 1080.0).clamp(-1.0, 1.0);
-        let a = 1.0 - (-dt * 4.5).exp();
-        // steady camera (never upside down), a little parallax from the pointer
-        self.roll += (14.0 + 6.0 * dx - self.roll) * a;
-        self.nz += (0.30 - 0.06 * dy - self.nz) * a;
-        // the planet turns on its own axis and the ring particles orbit with it.
-        // The pointer steers it: right of the planet spins it right, left spins it
-        // left, faster the further out. It keeps turning at the last setting.
-        let want = (0.04 + 0.12 * dx.clamp(-1.0, 1.0)) * self.spin_mul;
-        self.spin += (want - self.spin) * (1.0 - (-dt * 0.6).exp());
-        self.spin_ang = (self.spin_ang + self.spin * dt).rem_euclid(std::f32::consts::TAU);
-        self.ring_t += dt * self.spin * 10.0; // ring particles: 0.4x the old pace at the default spin
-        let vx = ((self.ptr.0 - g.c0.0) / (g.r * 2.6)).clamp(-1.15, 1.15);
-        let vy = (-(self.ptr.1 - g.c0.1) / (g.r * 2.2)).clamp(-0.8, 0.8);
-        let n = (vx * vx + vy * vy + 0.78 * 0.78).sqrt();
-        let b = 1.0 - (-dt * 3.0).exp();
-        for (i, w) in [vx / n, vy / n, 0.78 / n].into_iter().enumerate() {
-            self.light[i] += (w - self.light[i]) * b;
+        // the planet turns on its own axis; the ring particles orbit with it
+        let spin = 0.05 * self.spin_mul;
+        self.spin_ang = (self.spin_ang + spin * dt).rem_euclid(std::f32::consts::TAU);
+        self.ring_t += dt * spin * 10.0;
+        // the system and the camera
+        self.orbit_t += dt;
+        self.world = cam::World::at(self.orbit_t, moons);
+        if self.rig.mode == cam::Mode::Director {
+            self.rig.direct(st.mood, st.ships, moons);
         }
-        let c = (g.c0.0 - 14.0 * dx, g.c0.1 - 8.0 * dy);
-        let ang = self.nz.acos();
-        let roll = self.roll.to_radians();
-        (
-            c,
-            [-ang.sin() * roll.sin(), ang.sin() * roll.cos(), self.nz],
-        )
+        self.rig
+            .step(dt, &self.world, st.user, 1.0 / self.zoom.max(0.05), st.pace);
+        self.cam = self.rig.cam(g.c0, g.ph);
+        // comets: a burst of new processes streaks across the sky
+        if st.procs > self.last_procs + 4 && self.last_procs > 0 && self.comets.len() < 2 {
+            let h = |k: f32| ((t * 12.9898 + k * 78.233).sin() * 43758.547).fract().abs();
+            let a = h(1.0) * std::f32::consts::TAU;
+            let from = [a.cos() * 42.0, (h(2.0) - 0.5) * 16.0, a.sin() * 42.0];
+            let aim = cam::add(
+                cam::add(self.cam.eye, cam::mul(self.cam.fwd, 10.0)),
+                [
+                    (h(3.0) - 0.5) * 12.0,
+                    (h(4.0) - 0.5) * 5.0,
+                    (h(5.0) - 0.5) * 12.0,
+                ],
+            );
+            let vel = cam::mul(cam::norm(cam::sub(aim, from)), 16.0);
+            // start so that it crosses the aim point mid-life
+            let from = cam::sub(aim, cam::mul(vel, COMET_LIFE * 0.5));
+            self.comets.push(Comet { born: t, from, vel });
+        }
+        self.last_procs = st.procs;
+        self.comets.retain(|c| t - c.born < COMET_LIFE);
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// The sim's screen-space view of the planet (the battlefield) and the other worlds.
+    fn view(&self, g: &Geo, scale: f32) -> sim::View {
+        let (c, w) = (&self.cam, &self.world);
+        let (pc, r, zp) = match c.project(w.planet) {
+            Some((x, y, z)) => ((x, y), c.px(cam::PLANET_R, z), z),
+            None => ((-1e4, -1e4), 1.0, 1.0),
+        };
+        let cell = ((gfx::CELL.0 * g.sc) as f32, (gfx::CELL.1 * g.sc) as f32);
+        let mut v = sim::View::new(g.w, g.h, pc, r, c.to_cam(w.axis), scale, cell);
+        // ring basis anchored in the world, so ring features stay put as the camera moves
+        let e1 = cam::norm(cam::cross(w.axis, [0.0, 0.0, 1.0]));
+        v.e1 = c.to_cam(e1);
+        v.e2 = c.to_cam(cam::cross(w.axis, e1));
+        v.cols = g.cols as usize;
+        v.rows = g.rows as usize;
+        v.hud = g.hud;
+        v.spin = self.spin_ang;
+        let body = |p: cam::V3, rad: f32| match c.project(p) {
+            Some((x, y, z)) => (x, y, c.px(rad, z)),
+            None => (-1e4, -1e4, 0.0),
+        };
+        v.star = body(w.star, cam::STAR_R);
+        v.gate = body(w.gate, cam::GATE_R);
+        v.moon_at = w
+            .moons
+            .iter()
+            .map(|m| match c.project(*m) {
+                Some((x, y, z)) => (x, y, (zp - z) * r, c.px(cam::MOON_R, z)),
+                None => (-1e4, -1e4, -1e6, 0.0),
+            })
+            .collect();
+        v
+    }
+
     fn frame(
         &self,
         s: &sim::Battle,
-        c: (f32, f32),
         g: &Geo,
         cfg: &config::Config,
         upload: bool,
@@ -648,10 +731,39 @@ impl Scene {
             trail[i] = *p;
         }
         let v = &s.view;
-        // colours drift slowly around the hue wheel (full cycle every 4 minutes)
+        let w = &self.world;
+        // colours drift slowly around the hue wheel
         let hue = cfg
             .drift
             .map_or(0.0, |p| self.clock * std::f32::consts::TAU / p);
+        let snap = &s.snap;
+        let mut moons = [[0.0f32; 4]; 4];
+        let mut moon_d = [[0.0f32; 4]; 4];
+        for (i, p) in w.moons.iter().enumerate().take(4) {
+            moons[i] = [p[0], p[1], p[2], 1.0];
+            if let Some(m) = s.moons.get(i) {
+                let fill = if m.total > 0 {
+                    m.used as f32 / m.total as f32
+                } else {
+                    0.0
+                };
+                let io = ((1.0 + m.io / 1024.0).log10() / 5.0).clamp(0.0, 1.0);
+                moon_d[i] = [fill, io, m.dmg, 0.0];
+            }
+        }
+        let mut comets = [[0.0f32; 4]; 2];
+        let mut comet_a = [0.0f32; 2];
+        for (i, k) in self.comets.iter().enumerate().take(2) {
+            let age = self.clock - k.born;
+            let head = cam::add(k.from, cam::mul(k.vel, age));
+            let tail = cam::sub(head, cam::mul(cam::norm(k.vel), 5.0));
+            if let (Some(h), Some(tl)) = (self.cam.project(head), self.cam.project(tail)) {
+                comets[i] = [h.0, h.1, tl.0, tl.1];
+                comet_a[i] = sim::smooth(0.0, 0.6, age)
+                    * (1.0 - sim::smooth(COMET_LIFE - 1.0, COMET_LIFE, age));
+            }
+        }
+        let net = |b: f32| ((1.0 + b / 1024.0).log10() / 5.0).clamp(0.0, 1.0);
         gfx::Frame {
             t: self.clock,
             spin: self.spin_ang,
@@ -662,11 +774,11 @@ impl Scene {
             trail,
             pulse: self.pulse,
             pulse_col: cfg.ring,
-            c,
-            r: g.r,
+            c: v.c,
+            r: v.r,
             life: s.life(),
             atmo: (s.atmo + s.atmo_hit).min(1.0),
-            light: self.light,
+            light: self.cam.to_cam(cam::norm(cam::sub(w.star, w.planet))),
             n: v.n,
             e1: v.e1,
             e2: v.e2,
@@ -680,14 +792,144 @@ impl Scene {
             txt: self.txt,
             txt_org: g.txt_org,
             seed_org: (
-                (c.0 as i32) / (gfx::CELL.0 * g.sc) - 3,
-                (c.1 as i32) / (gfx::CELL.1 * g.sc),
+                (v.c.0 as i32) / (gfx::CELL.0 * g.sc) - 3,
+                (v.c.1 as i32) / (gfx::CELL.1 * g.sc),
             ),
             gain: cfg.intensity * 1.5,
             bloom: cfg.bloom,
             bloom2,
             upload,
+            cam: self.cam.clone(),
+            star: w.star,
+            planet_p: w.planet,
+            axis: w.axis,
+            gate: w.gate,
+            gate_n: w.gate_n,
+            moons,
+            moon_d,
+            comets,
+            comet_a,
+            cpu: snap.cpu,
+            load: self.stress,
+            procs: (snap.nprocs as f32 / 700.0).clamp(0.05, 1.0),
+            zomb: (snap.zombies as f32 / 10.0).min(0.6),
+            orbits: if cfg.orbit_lines { 1.0 } else { 0.0 },
+            nebula: cfg.nebula,
+            star_spin: self.orbit_t * 0.02,
+            net: [net(snap.net_rx), net(snap.net_tx)],
         }
+    }
+
+    /// World labels, the shot title card and the minimap for this frame.
+    fn deco(
+        &self,
+        s: &sim::Battle,
+        g: &Geo,
+        cfg: &config::Config,
+        hover: Option<(f32, f32)>,
+    ) -> sim::Deco {
+        use cam::Body;
+        let (w, c, snap) = (&self.world, &self.cam, &s.snap);
+        let mut d = sim::Deco::default();
+        let hovered = hover.and_then(|p| cam::pick(c, w, p.0, p.1));
+        let (focus, all) = match self.rig.mode {
+            cam::Mode::Manual => (Some(self.rig.focus), false),
+            cam::Mode::Director => (
+                Some(self.rig.shot.focus()),
+                self.rig.shot == cam::Shot::PullBack,
+            ),
+        };
+        if s.life().fade > 0.5 {
+            for b in w.bodies() {
+                let show = match cfg.labels {
+                    config::Labels::Off => false,
+                    config::Labels::Always => true,
+                    config::Labels::Auto => all || hovered == Some(b) || focus == Some(b),
+                };
+                let p = w.pos(b);
+                let rad = cam::World::radius(b);
+                let Some((x, y, z)) = c.project(p).filter(|_| show) else {
+                    continue;
+                };
+                // a body hides its own centre: test the point of its limb facing us
+                let near = cam::add(p, cam::mul(cam::norm(cam::sub(c.eye, p)), rad * 1.02));
+                if x < 0.0 || y < 0.0 || x > g.w || y > g.h || c.occluded(w, near) {
+                    continue;
+                }
+                let (head, sub, pal) = match b {
+                    Body::Star => (
+                        format!("CPU {:.0}%", snap.cpu * 100.0),
+                        format!("{} cores . load {:.1}", snap.ncores, snap.load1),
+                        sim::P_HOG_HI,
+                    ),
+                    Body::Planet => (
+                        format!(
+                            "RAM {}/{}",
+                            sim::bytes(snap.mem_used),
+                            sim::bytes(snap.mem_total)
+                        ),
+                        format!(
+                            "cache {} . swap {}",
+                            sim::bytes(snap.mem_cache),
+                            sim::bytes(snap.swap_used)
+                        ),
+                        sim::P_DEF_HI,
+                    ),
+                    Body::Moon(i) => match s.moons.get(i) {
+                        Some(m) => (
+                            format!("DISK {}", draw::short_path(&m.path)),
+                            format!(
+                                "{:.0}% full . {}",
+                                m.used as f32 / m.total.max(1) as f32 * 100.0,
+                                draw::rate(m.io)
+                            ),
+                            sim::P_MINER,
+                        ),
+                        None => continue,
+                    },
+                    Body::Gate => (
+                        "NET GATE".to_string(),
+                        format!(
+                            "in {} . out {}",
+                            draw::rate(snap.net_rx),
+                            draw::rate(snap.net_tx)
+                        ),
+                        sim::P_INTRUDER,
+                    ),
+                };
+                d.labels.push(sim::Label {
+                    x,
+                    y,
+                    r: c.px(rad, z),
+                    head,
+                    sub,
+                    pal,
+                });
+            }
+        }
+        let since = self.rig.since_cut;
+        if cfg.shot_titles && self.rig.mode == cam::Mode::Director && since < 5.0 {
+            let a = sim::smooth(0.0, 0.6, since) * (1.0 - sim::smooth(3.8, 5.0, since));
+            d.title = Some((self.rig.shot.title().to_string(), a));
+            d.title_at = (g.c0.0, g.c0.1 + g.ph * 0.38);
+        }
+        let m = |p: cam::V3| {
+            (
+                (p[0] / 30.0).clamp(-1.0, 1.0),
+                (p[2] / 30.0).clamp(-1.0, 1.0),
+            )
+        };
+        for (p, gl, pal) in [
+            (w.star, b'*', sim::P_WARN),
+            (w.planet, b'o', sim::P_DEF_HI),
+            (w.gate, b'@', sim::P_INTRUDER),
+        ] {
+            let (x, z) = m(p);
+            d.orrery.push((x, z, gl, pal));
+        }
+        let (x, z) = m(c.eye);
+        d.orrery_cam = Some((x, z, c.fwd[2].atan2(c.fwd[0])));
+        d
     }
 
     fn caption(&mut self, s: &sim::Battle, blink: bool) {
@@ -709,14 +951,13 @@ impl Scene {
     }
 }
 
-fn view_for(g: &Geo, c: (f32, f32), n: [f32; 3], scale: f32, spin: f32) -> sim::View {
-    let cell = ((gfx::CELL.0 * g.sc) as f32, (gfx::CELL.1 * g.sc) as f32);
-    let mut v = sim::View::new(g.w, g.h, c, g.r, n, scale, cell);
-    v.cols = g.cols as usize;
-    v.rows = g.rows as usize;
-    v.hud = g.hud;
-    v.spin = spin;
-    v
+fn mood(p: sim::Phase) -> cam::Mood {
+    match p {
+        sim::Phase::Assemble => cam::Mood::Boot,
+        sim::Phase::Calm => cam::Mood::Calm,
+        sim::Phase::War => cam::Mood::War,
+        sim::Phase::Victory | sim::Phase::Defeat => cam::Mood::End,
+    }
 }
 
 fn run(o: Opts) -> Result<(), String> {
@@ -781,13 +1022,14 @@ fn run(o: Opts) -> Result<(), String> {
     }
     let mut broker = broker::Broker::new();
     let mut mice = input::Mice::new();
-    let mut sc = Scene::new(g.c0);
+    let mut sc = Scene::new(&g, o.seed.unwrap_or_else(|| std::process::id() as u64));
 
     let start = Instant::now();
     let mut last_frame = start;
     let mut next_frame = start;
     let mut last_motion = start - Duration::from_secs(99);
     let mut last_raw: Option<(i32, i32)> = None;
+    let mut user_at = start - Duration::from_secs(99);
     let mut desk_at = start;
     let mut txt_at = start;
     let mut fs_check_at = start;
@@ -890,16 +1132,28 @@ fn run(o: Opts) -> Result<(), String> {
             }
             // wheel zoom only while the pointer is over bare desktop (never steal app scrolls)
             if wheel != 0 && broker.live && broker.desk {
-                sc.zoom_user = (sc.zoom_user * 1.1f32.powi(wheel)).clamp(cfg.zoom.0, cfg.zoom.1);
+                sc.zoom_user = (sc.zoom_user * 1.12f32.powi(wheel)).clamp(cfg.zoom.0, cfg.zoom.1);
+                if cfg.manual {
+                    sc.rig.mode = cam::Mode::Manual;
+                    user_at = now;
+                }
             }
             if pressed
-                && cfg.clicks
                 && broker.live
                 && broker.desk
                 && let Some(p) = last_raw
             {
                 let c = plat.layout.canvas;
-                sc.pulse = [(p.0 - c.x) as f32, (p.1 - c.y) as f32, sc.clock];
+                let (x, y) = ((p.0 - c.x) as f32, (p.1 - c.y) as f32);
+                // click a world to fly to it; click empty space for a shockwave
+                match cam::pick(&sc.cam, &sc.world, x, y) {
+                    Some(b) if cfg.manual => {
+                        sc.rig.focus_on(b);
+                        user_at = now;
+                    }
+                    _ if cfg.clicks => sc.pulse = [x, y, sc.clock],
+                    _ => {}
+                }
                 last_motion = now;
             }
         }
@@ -944,6 +1198,11 @@ fn run(o: Opts) -> Result<(), String> {
         if let Some(p) = root_ptr {
             if last_raw.is_some_and(|q| q != p) {
                 last_motion = now;
+                // moving over bare desktop takes the camera from the director
+                if broker.live && broker.desk && cfg.manual {
+                    sc.rig.mode = cam::Mode::Manual;
+                    user_at = now;
+                }
                 if broker.live && now >= desk_at {
                     desk_at = now + Duration::from_millis(200);
                     broker.ask_desktop(p.0, p.1);
@@ -955,27 +1214,43 @@ fn run(o: Opts) -> Result<(), String> {
         let raw = root_ptr.map(|p| ((p.0 - canvas.x) as f32, (p.1 - canvas.y) as f32));
         let active = now.duration_since(last_motion) < Duration::from_secs(10);
         let hover_ok = active && (!broker.live || broker.desk);
-        // hover zoom: rest the pointer on the planet and the camera glides in
+        // hover zoom: rest the pointer on a world and the camera leans in
         let still = now.duration_since(last_motion) > Duration::from_millis(1200);
-        let on_planet =
-            raw.is_some_and(|p| (p.0 - s.view.c.0).hypot(p.1 - s.view.c.1) < s.view.r * 1.2);
-        let dwell = if still && on_planet && (!broker.live || broker.desk) {
-            1.3
+        let on_world = raw.is_some_and(|p| cam::pick(&sc.cam, &sc.world, p.0, p.1).is_some());
+        let dwell = if still && on_world && (!broker.live || broker.desk) {
+            1.25
         } else {
             1.0
         };
-        let za = 1.0 - (-dt * 2.5).exp();
+        let za = 1.0 - (-dt * 2.0).exp();
         sc.zoom += (sc.zoom_user * dwell - sc.zoom) * za;
         sc.stress += (sim::smooth(0.2, 0.9, s.pressure) - sc.stress) * (1.0 - (-dt * 1.2).exp());
-        let g = Geo {
-            r: g.r * sc.zoom,
-            ..g.clone()
-        };
         (s.speed, s.console_full) = (cfg.speed, cfg.console_full);
         (sc.speed_mul, sc.spin_mul) = (cfg.speed, cfg.spin);
-        let (c, n) = sc.step(dt, raw, &g);
-        s.set_view(view_for(&g, c, n, s.life().scale, sc.spin_ang));
+        // the director takes the camera back after 20 s without the user
+        let idle_user = now.duration_since(user_at) > Duration::from_secs(20);
+        if sc.rig.mode == cam::Mode::Manual && (idle_user || !cfg.manual) && cfg.director {
+            sc.rig.mode = cam::Mode::Director;
+            sc.zoom_user = 1.0;
+        }
+        let steering = sc.rig.mode == cam::Mode::Manual
+            && now.duration_since(user_at) < Duration::from_secs(3);
+        let steer = Steer {
+            user: raw.filter(|_| steering).map(|p| {
+                (
+                    ((p.0 - g.c0.0) / (g.ph * 0.8)).clamp(-1.0, 1.0),
+                    ((p.1 - g.c0.1) / (g.ph * 0.5)).clamp(-1.0, 1.0),
+                )
+            }),
+            mood: mood(s.phase),
+            ships: s.ships.iter().any(|x| x.live()),
+            pace: if recent { 1.0 } else { 0.7 },
+            procs: s.snap.nprocs,
+        };
+        sc.step(dt, raw, &g, &steer, s.moons.len());
+        s.set_view(sc.view(&g, s.life().scale));
         s.set_hover(if hover_ok { raw } else { None });
+        s.deco = sc.deco(&s, &g, &cfg, if hover_ok { raw } else { None });
         let t_sim = Instant::now();
         let ticks = s.step(dt);
         let upload = ticks > 0 || first;
@@ -990,7 +1265,7 @@ fn run(o: Opts) -> Result<(), String> {
                 (now.duration_since(start).as_millis() / 500).is_multiple_of(2),
             );
         }
-        let f = sc.frame(&s, c, &g, &cfg, upload, !broker.on_battery);
+        let f = sc.frame(&s, &g, &cfg, upload, !broker.on_battery);
         let t_gl = Instant::now();
         gx.render(&f, &overlay, plat.size.0, plat.size.1);
         let t_swap = Instant::now();
@@ -1099,10 +1374,44 @@ fn snap(o: Opts) -> Result<(), String> {
     if snaps.is_empty() {
         return Err("no snapshots to replay".into());
     }
-    let mut sc = Scene::new(g.c0);
+    let mut sc = Scene::new(&g, o.seed.unwrap_or(3));
     let raw = o.ptr;
-    let (c, n) = sc.step(0.0, raw, &g);
-    s.set_view(view_for(&g, c, n, 1.0, sc.spin_ang));
+    sc.orbit_t = o.t.unwrap_or(0.0);
+    let focus = match o.focus.as_deref() {
+        Some("star") => cam::Body::Star,
+        Some("gate") => cam::Body::Gate,
+        Some("moon") => cam::Body::Moon(0),
+        _ => cam::Body::Planet,
+    };
+    let shot = match &o.shot {
+        Some(n) => Some(
+            cam::Shot::ALL
+                .into_iter()
+                .find(|s| s.name() == n.to_lowercase())
+                .ok_or_else(|| {
+                    let all: Vec<String> = cam::Shot::ALL.iter().map(|s| s.name()).collect();
+                    format!("--shot one of: {}", all.join(" "))
+                })?,
+        ),
+        None => None,
+    };
+    // place the camera (and give the sim its view) before anything moves
+    let place = |sc: &mut Scene, s: &mut sim::Battle| {
+        let moons = s.moons.len();
+        sc.world = cam::World::at(sc.orbit_t, moons);
+        if let Some((y, p, d)) = o.cam {
+            sc.rig.pose(focus, y, p, d);
+        } else if let Some(sh) = shot {
+            sc.rig.play(sh, mood(s.phase));
+        } else {
+            sc.rig
+                .direct(mood(s.phase), s.ships.iter().any(|x| x.live()), moons);
+        }
+        sc.rig.settle(&sc.world, 1.0);
+        sc.cam = sc.rig.cam(g.c0, g.ph);
+        s.set_view(sc.view(&g, s.life().scale));
+    };
+    place(&mut sc, &mut s);
     // fast-forward the war, feeding one snapshot per simulated second
     let mut fed = 0usize;
     let tick = |s: &mut sim::Battle, fed: &mut usize| {
@@ -1135,17 +1444,29 @@ fn snap(o: Opts) -> Result<(), String> {
         }
     }
     sc.clock = o.t.unwrap_or(s.t);
+    // re-aim for the phase we ended in, then let the ships settle around their new homes
+    place(&mut sc, &mut s);
+    for _ in 0..90 {
+        tick(&mut s, &mut fed);
+    }
     let mut overlay = vec![0u8; (g.cols * g.rows * 4) as usize];
-    for i in 0..6 {
-        let (c, n) = sc.step(1.0 / 30.0, raw, &g);
-        s.set_view(view_for(&g, c, n, s.life().scale, sc.spin_ang));
+    for _ in 0..6 {
+        let steer = Steer {
+            user: None,
+            mood: mood(s.phase),
+            ships: s.ships.iter().any(|x| x.live()),
+            pace: 1.0,
+            procs: s.snap.nprocs,
+        };
+        sc.step(1.0 / 30.0, raw, &g, &steer, s.moons.len());
+        s.set_view(sc.view(&g, s.life().scale));
         s.set_hover(raw);
+        s.deco = sc.deco(&s, &g, &cfg, raw);
         s.tick();
         s.stamp(&mut overlay, cfg.hud);
         sc.caption(&s, false);
-        let f = sc.frame(&s, c, &g, &cfg, true, true);
+        let f = sc.frame(&s, &g, &cfg, true, true);
         gx.render(&f, &overlay, plat.size.0, plat.size.1);
-        let _ = i;
     }
     let (w, h) = plat.size;
     let px = gx.read(w, h);

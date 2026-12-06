@@ -20,8 +20,13 @@ clicks = on         # click the desktop for a shockwave (needs the input group)
 console = mini      # status panel: off | mini | full
 speed = 1.0         # animation pace 0.4 .. 2.0
 spin = 1.0          # planet spin 0 .. 2
-zoom_min = 0.6      # scroll-wheel zoom range
-zoom_max = 1.8
+zoom_min = 0.25     # scroll-wheel zoom range: < 1 pulls back to the whole system
+zoom_max = 3.0      # > 1 flies in close
+camera = both       # both (director until you steer) | director | manual
+labels = auto       # world labels: auto (near / hovered) | always | off
+orbit_lines = on    # faint orbits on the ecliptic
+nebula = 0.6        # deep-sky nebula haze 0 .. 1
+shot_titles = on    # name each camera shot as it starts
 color_drift = on    # colours slowly circle the hue wheel
 drift_minutes = 4   # minutes per full colour cycle (1 .. 30)
 planet_hi = #8ff5d8
@@ -29,6 +34,13 @@ planet_mid = #2fb5d0
 planet_lo = #6a3fd0
 ring = #f2c879
 ";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Labels {
+    Auto,
+    Always,
+    Off,
+}
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -46,6 +58,13 @@ pub struct Config {
     pub speed: f32,
     pub spin: f32,
     pub zoom: (f32, f32),
+    /// director allowed / user steering allowed
+    pub director: bool,
+    pub manual: bool,
+    pub labels: Labels,
+    pub orbit_lines: bool,
+    pub nebula: f32,
+    pub shot_titles: bool,
     pub drift: Option<f32>,
     pub planet: [[f32; 3]; 3],
     pub ring: [f32; 3],
@@ -96,7 +115,13 @@ fn parse_inner(text: &str) -> Config {
         console_full: false,
         speed: 1.0,
         spin: 1.0,
-        zoom: (0.6, 1.8),
+        zoom: (0.25, 3.0),
+        director: true,
+        manual: true,
+        labels: Labels::Auto,
+        orbit_lines: true,
+        nebula: 0.6,
+        shot_titles: true,
         drift: Some(240.0),
         planet: [[0.56, 0.96, 0.85], [0.18, 0.71, 0.82], [0.42, 0.25, 0.82]],
         ring: [0.95, 0.78, 0.47],
@@ -139,8 +164,25 @@ fn apply(c: &mut Config, text: &str) {
             }
             "speed" => c.speed = f(0.4, 2.0).unwrap_or(c.speed),
             "spin" => c.spin = f(0.0, 2.0).unwrap_or(c.spin),
-            "zoom_min" => c.zoom.0 = f(0.3, 1.0).unwrap_or(c.zoom.0),
-            "zoom_max" => c.zoom.1 = f(1.0, 3.0).unwrap_or(c.zoom.1),
+            "zoom_min" => c.zoom.0 = f(0.15, 1.0).unwrap_or(c.zoom.0),
+            "zoom_max" => c.zoom.1 = f(1.0, 4.0).unwrap_or(c.zoom.1),
+            "camera" => {
+                (c.director, c.manual) = match v {
+                    "director" => (true, false),
+                    "manual" => (false, true),
+                    _ => (true, true),
+                }
+            }
+            "labels" => {
+                c.labels = match v {
+                    "always" => Labels::Always,
+                    "off" => Labels::Off,
+                    _ => Labels::Auto,
+                }
+            }
+            "orbit_lines" => c.orbit_lines = on,
+            "nebula" => c.nebula = f(0.0, 1.0).unwrap_or(c.nebula),
+            "shot_titles" => c.shot_titles = on,
             "color_drift" => {
                 c.drift = if on {
                     Some(c.drift.unwrap_or(240.0))
@@ -225,12 +267,15 @@ mod tests {
         assert_eq!(c.bloom, 0.3);
         let d = parse(DEFAULTS);
         assert_eq!(d.planet[0], hex("#8ff5d8").unwrap());
-        assert_eq!((d.speed, d.spin, d.zoom), (1.0, 1.0, (0.6, 1.8)));
+        assert_eq!((d.speed, d.spin, d.zoom), (1.0, 1.0, (0.25, 3.0)));
+        assert!(d.director && d.manual && d.orbit_lines && d.labels == Labels::Auto);
         assert_eq!(d.drift, Some(240.0));
         let c = parse(
             "console = full\nspeed = 9\nzoom_min = 0.1\ncolor_drift = on\ndrift_minutes = 10",
         );
-        assert!(c.hud && c.console_full && c.speed == 2.0 && c.zoom.0 == 0.3);
+        assert!(c.hud && c.console_full && c.speed == 2.0 && c.zoom.0 == 0.15);
+        let m = parse("camera = manual\nlabels = off\nnebula = 7");
+        assert!(!m.director && m.manual && m.labels == Labels::Off && m.nebula == 1.0);
         assert_eq!(c.drift, Some(600.0));
         assert_eq!(parse("color_drift = off").drift, None);
         assert!(!parse("console = off").hud);

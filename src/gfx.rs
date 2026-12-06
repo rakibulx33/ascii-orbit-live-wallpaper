@@ -16,17 +16,29 @@ out vec4 outC;
 uniform sampler2D uOver;
 uniform vec2 uCell; uniform ivec2 uGrid;
 uniform float uT, uStrength;
-uniform float uSpin, uRingT;     // planet rotation angle; ring particle clock (follows spin direction)
+uniform float uSpin, uRingT;     // planet rotation angle; ring particle clock
 uniform vec2 uPtr; uniform float uPtrAmt;
 uniform vec3 uTrail[24];
 uniform vec3 uPulse; uniform vec3 uPulseCol;
+// camera
+uniform vec3 uEye, uCR, uCU, uCF; uniform float uFoc; uniform vec2 uCtr;
+// bodies (world units)
+uniform vec3 uStarP, uPlanetP, uAxis, uGateP, uGateN;
+uniform vec4 uMoon[4];      // xyz, active
+uniform vec4 uMoonD[4];     // disk fill, io 0..1, crack, -
+uniform vec4 uComet[2];     // screen head xy, tail xy
+uniform float uCometA[2];
+// planet, projected (px) + camera-space frame for the existing ring / surface shading
 uniform vec2 uC; uniform float uR;
 uniform float uRingReveal, uRingScale, uPlanetReveal, uDissolve, uFade, uSeedAmt, uTxtAmt, uFlare, uCorrupt, uAtmo;
 uniform vec3 uL, uN, uE1, uE2;
+// live data
 uniform float uHeat[8];
 uniform float uScorch[8];
 uniform vec3 uBite[3];   // memory-ring bites: angle, half width, depth
-uniform vec3 uRing;              // mem used, cache, swap used (-1 = no swap)
+uniform vec3 uRing;      // mem used, cache, swap used (-1 = no swap)
+uniform float uCpu, uLoad, uProcs, uZomb, uOrbits, uNebula, uStarSpin;
+uniform vec2 uNet;       // rx, tx 0..1
 uniform vec3 uPal[16];
 uniform vec3 uPlanetHi, uPlanetMid, uPlanetLo, uRingCol;
 uniform int uRamp[32]; uniform int uRampN;
@@ -34,10 +46,36 @@ uniform int uWord[12]; uniform int uWordN;
 uniform int uTxt[200]; uniform ivec2 uTxtOrg;
 uniform int uSeed[7]; uniform ivec2 uSeedOrg;
 
+const float PI = 3.14159265, TAU = 6.2831853;
+const float STAR_R = 2.4, PLANET_R = 1.0, MOON_R = 0.30, GATE_R = 1.7;
+const float ORBIT_P = 15.0, ORBIT_G = 27.0, BELT0 = 19.5, BELT1 = 23.0;
+
 uint pcg(uint v){ uint s=v*747796405u+2891336453u; uint w=((s>>((s>>28u)+4u))^s)*277803737u; return (w>>22u)^w; }
 float hsh(ivec2 p, int s){ return float(pcg(uint(p.x)*73856093u ^ pcg(uint(p.y)*19349663u + uint(s)*83492791u))) / 4294967295.0; }
+float h3(ivec3 p){ return hsh(p.xy, p.z*7 + 1); }
 float sat(float x){ return clamp(x,0.,1.); }
-
+float vnoise(vec3 p){
+  ivec3 i = ivec3(floor(p)); vec3 f = fract(p); f = f*f*(3.-2.*f);
+  float a=h3(i), b=h3(i+ivec3(1,0,0)), c=h3(i+ivec3(0,1,0)), d=h3(i+ivec3(1,1,0));
+  float e=h3(i+ivec3(0,0,1)), g=h3(i+ivec3(1,0,1)), h=h3(i+ivec3(0,1,1)), k=h3(i+ivec3(1,1,1));
+  return mix(mix(mix(a,b,f.x),mix(c,d,f.x),f.y), mix(mix(e,g,f.x),mix(h,k,f.x),f.y), f.z);
+}
+float fbm(vec3 p){ return 0.55*vnoise(p) + 0.30*vnoise(p*2.03+7.1) + 0.15*vnoise(p*4.11+3.3); }
+vec3 toCam(vec3 v){ return vec3(dot(v,uCR), dot(v,uCU), -dot(v,uCF)); }
+int ramp(float k){ return uRamp[clamp(int(sat(k)*float(uRampN-1)), 0, uRampN-1)]; }
+// ray-sphere: nearest positive t, or 1e9
+float sphere(vec3 ro, vec3 rd, vec3 c, float r){
+  vec3 oc = ro-c; float b = dot(oc,rd); float h = b*b - (dot(oc,oc)-r*r);
+  if(h < 0.) return 1e9;
+  float t = -b - sqrt(h);
+  return t > 0. ? t : 1e9;
+}
+float plane(vec3 ro, vec3 rd, vec3 p, vec3 n){
+  float dn = dot(rd,n);
+  if(abs(dn) < 1e-5) return 1e9;
+  float t = dot(p-ro, n)/dn;
+  return t > 0. ? t : 1e9;
+}
 float ringDensity(float u){
   if(u<=0. || u>=1.) return 0.;
   float d = mix(0.30, 1.0, smoothstep(0.10,0.18,u));
@@ -48,18 +86,12 @@ float ringDensity(float u){
   d *= 0.70 + 0.30*sin(u*170. + sin(u*43.)*2.);
   return d;
 }
-float heatAt(vec3 p){
-  float th = atan(dot(p,uE2), dot(p,uE1)) - uSpin;
-  float sf = mod(th+3.14159265, 6.2831853)/6.2831853*8. - 0.5;
-  float s0 = floor(sf); int i0 = (int(s0)+8)%8;
-  return mix(uHeat[i0], uHeat[(i0+1)%8], sf-s0);
-}
-
-float scorchAt(vec3 p){
-  float th = atan(dot(p,uE2), dot(p,uE1)) - uSpin;
-  float sf = mod(th+3.14159265, 6.2831853)/6.2831853*8. - 0.5;
-  float s0 = floor(sf); int i0 = (int(s0)+8)%8;
-  return mix(uScorch[i0], uScorch[(i0+1)%8], sf-s0);
+// CPU core sectors live on the star, by world longitude (the star turns slowly)
+float sector(float a, int which){
+  float sf = mod(a - uStarSpin + PI, TAU)/TAU*8. - 0.5;
+  float s0 = floor(sf); int i0 = (int(s0)+8)%8; int i1 = (i0+1)%8;
+  float f = sf-s0;
+  return which==0 ? mix(uHeat[i0], uHeat[i1], f) : mix(uScorch[i0], uScorch[i1], f);
 }
 
 void main(){
@@ -68,6 +100,10 @@ void main(){
   vec2 P = (vec2(cell)+0.5)*uCell;
   float t = uT;
   vec3 rgb = vec3(0.); int glyph = 0;
+  float best = 1e8;
+  vec3 ro = uEye;
+  vec3 rd = normalize(uCF*uFoc + uCR*(P.x-uCtr.x) + uCU*(uCtr.y-P.y));
+  float cellA = uCell.y/uFoc;       // angular size of one cell
 
   // ---- pointer energy -------------------------------------------------
   float dm = length(P-uPtr);
@@ -84,20 +120,63 @@ void main(){
   if(uPulse.z>0. && pa>0. && pa<2.6){ float rr=pa*820.; float x=(length(P-uPulse.xy)-rr)/55.; pulse=exp(-x*x)*exp(-pa*1.4); }
   float excite = clamp((lens + wake*0.9 + pulse*1.2)*uStrength, 0., 1.6);
 
-  // ---- geometry -------------------------------------------------------
+  // ---- the star: CPU --------------------------------------------------
+  float tStar = sphere(ro, rd, uStarP, STAR_R);
+  if(tStar < best){
+    best = tStar;
+    vec3 n = normalize(ro + rd*tStar - uStarP);
+    float mu = sat(-dot(n, rd));
+    float lon = atan(n.z, n.x), lat = asin(clamp(n.y,-1.,1.));
+    float gran = hsh(ivec2(int(floor((lon - uStarSpin)*14.)), int(floor(lat*9.)) + int(t*1.3)*97), 41);
+    float heat = sector(lon, 0), scor = sector(lon, 1);
+    float br = (0.55 + 0.55*sqrt(mu))*(0.70 + 0.45*uCpu) + (gran-0.5)*0.30 + 0.45*heat*heat;
+    br *= 1.0 - 0.55*scor;                          // hogs leave sunspots on their core
+    vec3 hot = mix(vec3(1.0,0.93,0.72), vec3(1.0,0.52,0.22), sat(uLoad));
+    vec3 c = mix(hot*vec3(0.9,0.55,0.3), hot, sat(br));
+    c = mix(c, vec3(1.0,0.35,0.15), heat*0.5);
+    glyph = ramp(0.35 + br*0.6 + (gran-0.5)*0.2);
+    if(scor > 0.05 && hsh(cell, int(t*3.)+51) < scor*0.6) glyph = 35-32;
+    rgb = c*br*(1.0+0.6*excite)*uFade;
+  } else {
+    // corona and prominences: where the ray passes close to the limb
+    vec3 oc = ro - uStarP; float tc = -dot(oc, rd);
+    if(tc > 0. && tc < best){
+      vec3 cp = oc + rd*tc; float d = length(cp);
+      float alt = (d - STAR_R)/STAR_R;
+      if(alt > 0. && alt < 1.2){
+        float a = atan(cp.z, cp.x);
+        float heat = sector(a, 0);
+        float h = 0.10 + 0.55*heat*(0.65 + 0.35*sin(a*11. + t*1.7));
+        float k = hsh(ivec2(int(a*60.), int(alt*30.) + int(t*4.)), 61);
+        float corona = exp(-alt*7.)*(0.55 + 0.45*uCpu);
+        if(alt < h && k < 0.55*(1.0 - alt/h)){
+          glyph = (k < 0.15 ? 126 : (k < 0.3 ? 41 : 42)) - 32;
+          rgb = mix(vec3(1.0,0.75,0.35), vec3(1.0,0.30,0.12), heat)*(0.5+0.6*(1.0-alt/h))*uFade;
+          best = tc;
+        } else if(k < corona*0.45){
+          glyph = 46-32; rgb = vec3(1.0,0.82,0.55)*corona*0.5*uFade; best = tc;
+        }
+      }
+    }
+  }
+
+  // ---- the planet and its rings: memory -------------------------------
+  float kpx = uR / PLANET_R;              // px per world unit at the planet
   vec2 q = vec2(P.x-uC.x, uC.y-P.y);
   float R = uR;
   vec3 N = normalize(uN), L = normalize(uL);
+  float tS = sphere(ro, rd, uPlanetP, PLANET_R);
+  float tRg = plane(ro, rd, uPlanetP, uAxis);
+  bool inDisk = tS < 1e8;
+  vec3 hc = toCam(ro + rd*min(tS, 1e3) - uPlanetP)*kpx;
+  float zs = inDisk ? hc.z : 0.;
+  vec3 Pw = tRg < 1e8 ? toCam(ro + rd*tRg - uPlanetP)*kpx : vec3(1e6);
   float dsph = length(q);
-  bool inDisk = dsph < R;
-  float zs = inDisk ? sqrt(R*R-dsph*dsph) : 0.;
-  vec3 Pw = vec3(q, -(N.x*q.x + N.y*q.y)/N.z);
   float rr = length(Pw)/uRingScale;
   float u = (rr - 1.32*R)/(1.10*R);
   u += (0.030*sin(dm*0.07 - t*9.)*exp(-dm/210.)*uPtrAmt + 0.02*pulse*sin(dm*0.2))*uStrength;
   float revealR = uRingReveal*2.7*R*uRingScale;
   float ringVis = 1.0 - smoothstep(revealR-60., revealR+20., length(Pw));
-  // memory bands: [0,used] app memory, then cache, then free (faint)
   float used = uRing.x, cache = uRing.y;
   float band = u < used ? 1.0 : (u < used+cache ? 0.62 : 0.16);
   float dens = ringDensity(u)*ringVis*band;
@@ -105,19 +184,18 @@ void main(){
     float ra = atan(dot(Pw,uE2), dot(Pw,uE1));
     for(int i=0;i<3;i++){
       vec3 bt = uBite[i];
-      if(bt.z > 0.){ float dd = abs(mod(ra-bt.x+3.14159265, 6.2831853)-3.14159265); dens *= 1.0 - bt.z*(1.0-smoothstep(bt.y*0.5, bt.y, dd))*(0.85+0.15*sin(t*2.+float(i))); }
+      if(bt.z > 0.){ float dd = abs(mod(ra-bt.x+PI, TAU)-PI); dens *= 1.0 - bt.z*(1.0-smoothstep(bt.y*0.5, bt.y, dd))*(0.85+0.15*sin(t*2.+float(i))); }
     }
   }
-  // swap: a thin outer ring, hotter as it fills
   float swapD = 0.;
   if(uRing.z >= 0. && u > 1.07 && u < 1.15) swapD = (0.30 + 0.55*uRing.z) * smoothstep(1.07,1.09,u) * (1.0-smoothstep(1.13,1.15,u)) * ringVis;
   dens = max(dens, swapD);
-  bool ringFront = Pw.z > zs;
-  bool ringHit = dens > 0.02 && (!inDisk || ringFront);
-  bool planetHit = inDisk && !ringHit;
+  bool ringHit = dens > 0.02 && tRg < best && tRg < tS;
+  bool planetHit = inDisk && !ringHit && tS < best;
 
   if(ringHit){
-    float theta = atan(Pw.y, Pw.x);
+    best = tRg;
+    float theta = atan(dot(Pw,uE2), dot(Pw,uE1));
     float om = 1.1/pow(max(rr/R,0.5),1.5);
     ivec2 lat = ivec2(int(floor(rr/(R*0.045))), int(floor((theta + uRingT*om)*18.)));
     float j = hsh(lat, 1);
@@ -140,9 +218,10 @@ void main(){
     rgb = mix(rgb, mix(uRingCol,vec3(1.),0.7)*br*1.2, sat(excite + uFlare*0.6)*0.55);
     rgb *= uFade;
   } else if(planetHit){
-    vec3 n = vec3(q, zs)/R;
+    best = tS;
+    vec3 n = normalize(hc);
     float diff = dot(n, L);
-    float lit = pow(sat((diff+0.30)/1.30), 0.8);
+    float lit = pow(sat((diff+0.18)/1.18), 0.9);
     float s = dot(n, N);
     float tt = s*0.5+0.5;
     float bnd = 0.5+0.5*sin(tt*23. + 1.6*sin(tt*9.) + 0.35*sin(t*0.25+tt*5.));
@@ -150,15 +229,11 @@ void main(){
     vec3 c = mix(uPlanetHi, uPlanetMid, smoothstep(0.0,0.4,tt));
     c = mix(c, mix(uPlanetLo,mag,bnd), smoothstep(0.35,0.62,tt)*(0.55+0.45*bnd));
     c = mix(c, mix(uPlanetMid, uPlanetHi, 0.3), smoothstep(0.70,1.0,tt));
-    // longitude on the spinning surface: the planet turns about its own axis
     float lon = atan(dot(n,uE2), dot(n,uE1)) - uSpin;
     float land = sin(lon*3. + 1.7*sin(s*4.)) * sin(s*5. + lon*2.);   // drifting continents and storms
     c *= 0.84 + 0.24*land;
-    // CPU heat: each longitude wedge is a group of cores
-    float heat = heatAt(n*R);
-    c = mix(c*0.8, vec3(1.0,0.30,0.12), heat*heat*0.7) + vec3(1.0,0.85,0.6)*pow(heat,4.)*0.5;
-    float sc = scorchAt(n*R);
-    c = mix(c, vec3(0.10,0.03,0.02), sc*0.5);   // hogs char their core wedge
+    // night side: city lights = cached pages still warm
+    float night = sat(-diff*1.6);
     float ringSh = 0.;
     float dn = dot(L,N);
     if(abs(dn)>0.02){
@@ -166,13 +241,12 @@ void main(){
       if(tq>0.){ vec3 I = n*R + tq*L; float uu=(length(I)/uRingScale-1.32*R)/(1.10*R); ringSh = ringDensity(uu)*0.75; }
     }
     float limbW = 0.30;
-    float br = (0.16 + 0.95*lit)*(1.0-ringSh)*(0.62+0.38*sqrt(n.z));
-    br *= 1.0 + 0.9*excite + 0.6*heat;
-    // the text is painted on the surface: it turns with the planet and bunches up at the limb
-    int wi = int(floor(lon/6.2831853*float(uWordN)*20.)) + int(floor(s*9.))*3;
+    float br = (0.20 + 0.95*lit)*(1.0-ringSh)*(0.62+0.38*sqrt(max(n.z,0.)));
+    br *= 1.0 + 0.9*excite;
+    int wi = int(floor(lon/TAU*float(uWordN)*20.)) + int(floor(s*9.))*3;
     wi = (wi % uWordN + uWordN) % uWordN;
     glyph = uWord[wi];
-    if((excite>0.5 || heat>0.85) && glyph>=65) glyph -= 32;
+    if(excite>0.5 && glyph>=65) glyph -= 32;
     if(n.z < limbW){
       float a = atan(q.y,q.x);
       float cx=abs(cos(a)), sy=abs(sin(a));
@@ -188,28 +262,186 @@ void main(){
     if(uPlanetReveal < 0.999){ scan = exp(-pow((P.y-revealY)/14.,2.)); if(rv<0.01 && scan<0.05) glyph = 0; }
     float corr = max(uDissolve*1.1, uCorrupt*0.35*(0.6+0.4*sin(t*0.7+float(cell.x)*0.05)));
     if(hsh(cell, int(t*2.)+3) < corr) glyph = 65 + int(hsh(cell,int(t*1.)+4)*26.);
-    if(sc > 0.02 && hsh(cell, int(t*3.)+21) < sc*0.45) glyph = 35-32;
     vec3 col = c*br;
-    col *= 1.0 - 0.3*sc*(0.5+0.5*sin(t*3.+float(cell.x)*0.7));
+    if(night > 0.2 && hsh(ivec2(int(lon*40.), int(s*30.)), 77) < 0.10*cache*4.){
+      col = vec3(1.0,0.78,0.42)*0.35*night; glyph = 46-32;
+    }
     col = mix(col, uPal[3]*br*0.7, uCorrupt*0.45);
     col = mix(col, vec3(0.8,0.2,0.12)*br*0.6, uDissolve*0.7);
     col *= 1.0 - 0.82*uDissolve;
     col = mix(col, vec3(1.0)*1.4, scan*0.9);
     col *= (rv>0.01 || scan>0.05) ? 1.0 : 0.0;
     rgb = col*uFade;
-  } else {
-    float h = hsh(cell, 11);
-    if(h > 0.986){
-      float tw = 0.5+0.5*sin(t*(0.6+h*40.) + h*90.);
-      glyph = (h>0.995 ? 43 : (h>0.991 ? 58 : 46)) - 32;
-      rgb = vec3(0.34,0.46,0.70)*(0.10+0.22*tw);
+  }
+
+  // ---- disk moons -----------------------------------------------------
+  for(int i=0;i<4;i++){
+    if(uMoon[i].w < 0.5) continue;
+    vec3 mc = uMoon[i].xyz;
+    float tm = sphere(ro, rd, mc, MOON_R);
+    vec4 md = uMoonD[i];
+    if(tm < best){
+      best = tm;
+      vec3 hp = ro + rd*tm;
+      vec3 n = normalize(hp - mc);
+      vec3 Lm = normalize(uStarP - hp);
+      float lit = sat(dot(n, Lm))*0.95 + 0.07;
+      float mu = sat(-dot(n, rd));
+      float lon = atan(n.z, n.x), la = asin(clamp(n.y,-1.,1.));
+      float cr = vnoise(n*4.0 + float(i)*7.) * 0.6 + vnoise(n*9.0 + float(i)*3.)*0.4;
+      float br = lit*(0.45 + 0.55*mu)*(1.0 - 0.40*md.x)*(0.55 + 0.75*smoothstep(0.30, 0.65, cr));
+      const int MR[9] = int[9](14, 26, 13, 29, 11, 10, 3, 5, 32);   // . : - = + * # % @
+      glyph = br < 0.04 ? 0 : MR[clamp(int(pow(sat(br*1.25), 0.8)*8.), 0, 8)];
+      vec3 c = mix(vec3(0.70,0.78,0.86), vec3(0.55,0.50,0.62), md.x);
+      if(md.z > 0.08 && hsh(cell, int(t*3.)+i) < md.z*0.5){ glyph = (hsh(cell,i+7) > 0.5 ? 35 : 120)-32; c = vec3(1.0,0.45,0.25); }
+      rgb = c*(0.15 + 1.25*br)*(1.0+0.6*excite)*uFade;
+    } else {
+      // I/O dust plume around a busy disk
+      vec3 oc = ro - mc; float tc = -dot(oc, rd);
+      if(md.y > 0.02 && tc > 0. && tc < best){
+        float d = length(oc + rd*tc)/MOON_R;
+        if(d > 1.0 && d < 2.6){
+          float k = hsh(ivec2(int(atan(dot(oc+rd*tc, uCU), dot(oc+rd*tc, uCR))*12. + t*2.), int(d*5.)), 95+i);
+          if(k < md.y*0.5*(2.6-d)){ glyph = 46-32; rgb = vec3(0.75,0.65,0.5)*0.45*uFade; best = tc; }
+        }
+      }
     }
-    // atmosphere: network traffic flows around the limb
+  }
+
+  // ---- the wormhole gate: network -------------------------------------
+  float tg = plane(ro, rd, uGateP, uGateN);
+  if(tg < best){
+    vec3 hp = ro + rd*tg - uGateP;
+    float rg = length(hp);
+    vec3 gx = normalize(cross(uGateN, vec3(0.,1.,0.))), gy = cross(gx, uGateN);
+    float ang = atan(dot(hp,gy), dot(hp,gx));
+    float net = sat(uNet.x + uNet.y);
+    if(abs(rg - GATE_R) < 0.20){
+      best = tg;
+      float seg = fract(ang/TAU*24. + t*0.05);
+      glyph = (seg < 0.5 ? 35 : 61) - 32;
+      float pulseG = 0.55 + 0.45*sin(ang*3. - t*(1.0+3.0*net));
+      rgb = mix(vec3(0.45,0.35,0.95), vec3(0.35,0.95,0.95), pulseG)*(0.45+0.6*net)*uFade;
+    } else if(rg < GATE_R - 0.20){
+      // event horizon: traffic swirls in (rx) and out (tx)
+      float dir = uNet.x >= uNet.y ? 1.0 : -1.0;
+      float s = ang + 2.4/(rg+0.25) + dir*t*(0.5+2.5*net);
+      float k = hsh(ivec2(int(floor(s*7.)), int(floor(rg*6.))), 71);
+      float fill = 0.12 + 0.55*net;
+      if(k < fill){
+        best = tg;
+        glyph = (k < fill*0.3 ? 42 : (k < fill*0.6 ? 58 : 46)) - 32;
+        rgb = mix(vec3(0.55,0.30,0.95), vec3(0.40,1.0,0.90), sat(1.0-rg/GATE_R))*(0.30+0.55*net)*uFade;
+      }
+    }
+  }
+
+  // ---- ecliptic: asteroid belt (processes) and orbit lines ------------
+  float te = plane(ro, rd, vec3(0.), vec3(0.,1.,0.));
+  if(te < best){
+    vec3 e = ro + rd*te;
+    float re = length(e.xz);
+    float tol = min(te*cellA*0.7/max(abs(rd.y), 0.04), 2.5);
+    float ea = atan(e.z, e.x);
+    if(re > BELT0 && re < BELT1){
+      // one rock per bin, drawn only by the cell its centre projects into
+      float rot = t*0.004;
+      vec2 bf = floor(vec2((ea + rot)*re, re)*1.6);
+      ivec2 b = ivec2(bf);
+      float k = hsh(b, 83);
+      float fill = 0.10 + 0.45*uProcs;
+      vec2 rc = (bf + 0.2 + 0.6*vec2(hsh(b, 85), hsh(b, 86)))/1.6;
+      float ra = rc.x/max(rc.y, 1.) - rot;
+      vec3 rw = vec3(cos(ra)*rc.y, (hsh(b, 87)-0.5)*0.6, sin(ra)*rc.y) - ro;
+      float rz = dot(rw, uCF);
+      vec2 rs = uCtr + vec2(dot(rw,uCR), -dot(rw,uCU))*uFoc/max(rz, 0.01);
+      if(k < fill && rz > 0. && abs(rs.x-P.x) < uCell.x*0.5 && abs(rs.y-P.y) < uCell.y*0.5){
+        best = te;
+        bool zomb = hsh(b, 84) < uZomb;
+        glyph = (k < fill*0.25 ? 111 : (k < fill*0.6 ? 46 : 39)) - 32;
+        rgb = (zomb ? vec3(0.85,0.25,0.20) : vec3(0.62,0.58,0.52))*0.42*uFade;
+      }
+    }
+    if(uOrbits > 0.01){
+      for(int i=0;i<2;i++){
+        float ro2 = i==0 ? ORBIT_P : ORBIT_G;
+        if(abs(re - ro2) < tol && fract(ea*ro2*0.35) < 0.28){
+          best = te; glyph = 46-32;
+          rgb = vec3(0.35,0.50,0.75)*0.32*uOrbits*uFade;
+        }
+      }
+    }
+  }
+
+  // ---- deep sky ------------------------------------------------------
+  if(best > 1e7){
+    float lon = atan(rd.z, rd.x), lat = asin(clamp(rd.y,-1.,1.));
+    float cl = max(cos(lat), 0.05);
+    vec3 gN = normalize(vec3(0.30, 0.85, 0.42));
+    float milky = exp(-pow(dot(rd,gN)/0.17, 2.));
+    // stars fixed on the sky sphere: they turn with the camera, with true parallax
+    // one star per sky bin, at a jittered point: only the cell holding that point draws it,
+    // so a star is always exactly one glyph however the camera turns
+    vec2 cA = uCell/uFoc;
+    vec2 sp = vec2(lon*cl, lat);
+    for(int k=0;k<3;k++){
+      vec2 B = cA*(2.5 + float(k)*1.6);
+      vec2 bf = floor(sp/B);
+      ivec2 b = ivec2(bf);
+      float h = hsh(b, 11+k);
+      vec2 ctr = (bf + 0.15 + 0.7*vec2(hsh(b, 23+k), hsh(b, 37+k)))*B;
+      float lc = ctr.x/cl, ac = ctr.y;
+      vec3 sd = vec3(cos(ac)*cos(lc), sin(ac), cos(ac)*sin(lc));
+      float sz = dot(sd, uCF);
+      vec2 ss = uCtr + vec2(dot(sd,uCR), -dot(sd,uCU))*uFoc/max(sz, 1e-3);
+      vec2 dd = abs(ss - P);
+      if(h < 0.10 + 0.25*milky && sz > 0. && dd.x < uCell.x*0.5 && dd.y < uCell.y*0.5){
+        float r = hsh(b, 53+k);
+        float tw = 0.5+0.5*sin(t*(0.6+r*4.) + r*90.);
+        glyph = (r > 0.96 ? 43 : (r > 0.85 ? 42 : (r > 0.6 ? 58 : 46))) - 32;
+        vec3 sc = mix(vec3(0.55,0.65,1.0), vec3(1.0,0.85,0.65), hsh(b, 19));
+        rgb = sc*(0.12 + 0.26*tw)*(1.0 - 0.25*float(k))*(r > 0.85 ? 1.5 : 1.0)*uFade;
+        break;
+      }
+    }
+    if(glyph == 0){
+      // nebula and the galactic band: faint glyph haze
+      float nb = fbm(rd*1.7 + vec3(0., 0., t*0.002));
+      float neb = smoothstep(0.55, 0.85, nb)*uNebula;
+      float band = milky*smoothstep(0.35, 0.8, fbm(rd*5.0))*0.7;
+      float v = max(neb, band);
+      if(v > 0.05 && hsh(cell, 5) < v*0.22){
+        glyph = (v > 0.6 && hsh(cell, 6) < 0.3 ? 58 : 46) - 32;
+        vec3 nc = mix(vec3(0.45,0.22,0.70), vec3(0.18,0.55,0.70), fbm(rd*3.1+11.));
+        nc = mix(nc, vec3(0.70,0.72,0.85), band/(band+neb+1e-3));
+        rgb = nc*v*0.45*uFade;
+      }
+    }
+  }
+
+  // ---- comets: fast new processes streaking past ----------------------
+  for(int i=0;i<2;i++){
+    if(uCometA[i] < 0.01 || best < 1e7) continue;
+    vec2 hd = uComet[i].xy, tl = uComet[i].zw;
+    vec2 ab = tl - hd; float l2 = max(dot(ab,ab), 1.);
+    float f = sat(dot(P-hd, ab)/l2);
+    float d = length(P - (hd + ab*f));
+    if(d < uCell.y*0.6){
+      if(f < 0.03){ glyph = 42-32; rgb = vec3(0.85,0.95,1.0)*0.9*uCometA[i]; }
+      else if(hsh(cell, int(t*6.)) < 0.85 - f){ glyph = (f < 0.4 ? 45 : 46) - 32; rgb = vec3(0.55,0.80,1.0)*(1.0-f)*0.55*uCometA[i]; }
+    }
+  }
+
+  // ---- planet atmosphere (screen space, around the projected limb) ----
+  if(!inDisk && !ringHit && length(uPlanetP-ro) < best){
     float alt = (dsph - R)/R;
     if(alt > 0. && alt < 0.14 && uAtmo > 0.01){
       float flow = hsh(ivec2(int(atan(q.y,q.x)*40. + t*(1.+2.5*uAtmo)), int(alt*60.)), 31);
       if(flow < uAtmo*0.7*(1.0-alt/0.14)){ glyph = (flow < uAtmo*0.25 ? 58 : 46) - 32; rgb = mix(uRingCol, vec3(0.6,1.0,0.9), 0.5)*(0.25+0.6*uAtmo)*uFade; }
     }
+  }
+  // ---- pointer dust over empty space ----------------------------------
+  if(glyph == 0 || best > 1e7){
     float ripple = 0.5+0.5*sin(dm*0.085 - t*1.8);
     float v = (lens*(0.25+0.55*ripple) + wake*0.75 + pulse*1.0)*uStrength;
     if(hsh(cell, int(t*3.)+21) < pow(sat(v), 1.25)*1.15){
@@ -304,6 +536,28 @@ pub struct Frame {
     pub bloom: f32,
     pub bloom2: bool,
     pub upload: bool,
+    // ---- 3D: camera, bodies (world units), live data for the system
+    pub cam: crate::cam::Cam,
+    pub star: [f32; 3],
+    pub planet_p: [f32; 3],
+    pub axis: [f32; 3],
+    pub gate: [f32; 3],
+    pub gate_n: [f32; 3],
+    /// xyz + active
+    pub moons: [[f32; 4]; 4],
+    /// disk fill, io 0..1, crack
+    pub moon_d: [[f32; 4]; 4],
+    /// screen head xy, tail xy
+    pub comets: [[f32; 4]; 2],
+    pub comet_a: [f32; 2],
+    pub cpu: f32,
+    pub load: f32,
+    pub procs: f32,
+    pub zomb: f32,
+    pub orbits: f32,
+    pub nebula: f32,
+    pub star_spin: f32,
+    pub net: [f32; 2],
 }
 
 pub struct Gfx {
@@ -315,11 +569,38 @@ pub struct Gfx {
     atlas: Option<glow::Texture>,
     cells: Option<glow::Texture>,
     over: Option<glow::Texture>,
-    locs: HashMap<(u32, &'static str), Option<glow::UniformLocation>>,
+    /// uniform locations, looked up once from the shader source
+    sl: HashMap<&'static str, glow::UniformLocation>,
+    cl: HashMap<&'static str, glow::UniformLocation>,
     pub cols: i32,
     pub rows: i32,
     pub sc: i32,
     ramp: Vec<i32>,
+}
+
+/// Every `uniform` declared in `src`, by name.
+fn uniforms(
+    gl: &glow::Context,
+    p: glow::Program,
+    src: &'static str,
+) -> HashMap<&'static str, glow::UniformLocation> {
+    let mut m = HashMap::new();
+    for st in src.lines().flat_map(|l| l.split(';')) {
+        let Some(rest) = st.trim().strip_prefix("uniform ") else {
+            continue;
+        };
+        let Some((_, names)) = rest.trim().split_once(' ') else {
+            continue;
+        };
+        for n in names.split(',') {
+            let n = n.trim();
+            let n = n.split('[').next().unwrap_or(n);
+            if let Some(l) = unsafe { gl.get_uniform_location(p, n) } {
+                m.insert(n, l);
+            }
+        }
+    }
+    m
 }
 
 fn program(gl: &glow::Context, fs: &str) -> Result<glow::Program, String> {
@@ -355,6 +636,7 @@ impl Gfx {
             .split(',')
             .filter_map(|v| v.parse().ok())
             .collect();
+        let (sl, cl) = (uniforms(&gl, scene, SCENE), uniforms(&gl, compose, COMPOSE));
         Ok(Gfx {
             gl,
             scene,
@@ -364,7 +646,8 @@ impl Gfx {
             atlas: None,
             cells: None,
             over: None,
-            locs: HashMap::new(),
+            sl,
+            cl,
             cols: 0,
             rows: 0,
             sc: 1,
@@ -473,96 +756,27 @@ impl Gfx {
         (self.cols, self.rows, self.sc) = (cols, rows, sc);
     }
 
-    fn loc(&mut self, p: glow::Program, name: &'static str) -> Option<glow::UniformLocation> {
-        let gl = &self.gl;
-        *self
-            .locs
-            .entry((p.0.get(), name))
-            .or_insert_with(|| unsafe { gl.get_uniform_location(p, name) })
-    }
-
     pub fn render(&mut self, f: &Frame, overlay: &[u8], vw: i32, vh: i32) {
         let (cols, rows, sc) = (self.cols, self.rows, self.sc);
-        let p = self.scene;
-        let u = |s: &mut Self, n: &'static str| s.loc(p, n);
         let l = &f.life;
-        let ramp = {
-            let mut r = [0i32; 32];
-            for (i, v) in r.iter_mut().enumerate() {
-                *v = *self.ramp.get(i).or(self.ramp.last()).unwrap_or(&0);
-            }
-            r
-        };
+        let mut ramp = [0i32; 32];
+        for (i, v) in ramp.iter_mut().enumerate() {
+            *v = *self.ramp.get(i).or(self.ramp.last()).unwrap_or(&0);
+        }
         let mut word = [0i32; 12];
         for (i, b) in WORD.bytes().enumerate() {
             word[i] = b as i32 - 32;
         }
-        let seed: [i32; 7] = {
-            let mut s = [0i32; 7];
-            for (i, b) in b"init() ".iter().enumerate() {
-                s[i] = *b as i32 - 32;
-            }
-            s
-        };
-        let flat = |a: &[[f32; 3]]| -> Vec<f32> { a.iter().flatten().copied().collect() };
-        // uniform locations first (needs &mut self), then GL calls
-        let names = [
-            "uOver",
-            "uCell",
-            "uGrid",
-            "uT",
-            "uStrength",
-            "uPtr",
-            "uPtrAmt",
-            "uTrail",
-            "uPulse",
-            "uPulseCol",
-            "uC",
-            "uR",
-            "uRingReveal",
-            "uRingScale",
-            "uSpin",
-            "uRingT",
-            "uPlanetReveal",
-            "uDissolve",
-            "uFade",
-            "uSeedAmt",
-            "uTxtAmt",
-            "uFlare",
-            "uCorrupt",
-            "uAtmo",
-            "uL",
-            "uN",
-            "uE1",
-            "uE2",
-            "uHeat",
-            "uScorch",
-            "uBite",
-            "uRing",
-            "uPal",
-            "uPlanetHi",
-            "uPlanetMid",
-            "uPlanetLo",
-            "uRingCol",
-            "uRamp",
-            "uRampN",
-            "uWord",
-            "uWordN",
-            "uTxt",
-            "uTxtOrg",
-            "uSeed",
-            "uSeedOrg",
-        ];
-        let locs: Vec<Option<glow::UniformLocation>> = names.iter().map(|n| u(self, n)).collect();
-        let at = |n: &str| locs[names.iter().position(|x| *x == n).unwrap()].as_ref();
-        let cp = self.compose;
-        let cnames = [
-            "uCells", "uAtlas", "uRes", "uCellPx", "uGrid", "uGain", "uBloom", "uBloom2",
-        ];
-        let clocs: Vec<Option<glow::UniformLocation>> =
-            cnames.iter().map(|n| self.loc(cp, n)).collect();
-        let cat = |n: &str| clocs[cnames.iter().position(|x| *x == n).unwrap()].as_ref();
+        let mut seed = [0i32; 7];
+        for (i, b) in b"init() ".iter().enumerate() {
+            seed[i] = *b as i32 - 32;
+        }
         let gl = &self.gl;
+        let at = |n: &str| self.sl.get(n);
+        let cat = |n: &str| self.cl.get(n);
+        let f1 = |n: &str, v: f32| unsafe { gl.uniform_1_f32(at(n), v) };
+        let v3 = |n: &str, v: &[f32]| unsafe { gl.uniform_3_f32_slice(at(n), v) };
+        let c = &f.cam;
         unsafe {
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, self.over);
@@ -583,50 +797,70 @@ impl Gfx {
             // ---- pass 1: scene -> cell field
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbo));
             gl.viewport(0, 0, cols, rows);
-            gl.use_program(Some(p));
+            gl.use_program(Some(self.scene));
             gl.bind_vertex_array(Some(self.vao));
             gl.uniform_1_i32(at("uOver"), 0);
             gl.uniform_2_f32(at("uCell"), (CELL.0 * sc) as f32, (CELL.1 * sc) as f32);
             gl.uniform_2_i32(at("uGrid"), cols, rows);
-            gl.uniform_1_f32(at("uT"), f.t);
-            gl.uniform_1_f32(at("uSpin"), f.spin);
-            gl.uniform_1_f32(at("uRingT"), f.ring_t);
-            gl.uniform_1_f32(at("uStrength"), f.strength);
+            f1("uT", f.t);
+            f1("uSpin", f.spin);
+            f1("uRingT", f.ring_t);
+            f1("uStrength", f.strength);
             gl.uniform_2_f32(at("uPtr"), f.ptr.0, f.ptr.1);
-            gl.uniform_1_f32(at("uPtrAmt"), f.ptr_amt);
-            gl.uniform_3_f32_slice(at("uTrail"), &flat(&f.trail));
-            gl.uniform_3_f32(at("uPulse"), f.pulse[0], f.pulse[1], f.pulse[2]);
-            gl.uniform_3_f32(
-                at("uPulseCol"),
-                f.pulse_col[0],
-                f.pulse_col[1],
-                f.pulse_col[2],
-            );
+            f1("uPtrAmt", f.ptr_amt);
+            v3("uTrail", f.trail.as_flattened());
+            v3("uPulse", &f.pulse);
+            v3("uPulseCol", &f.pulse_col);
+            // camera + bodies
+            v3("uEye", &c.eye);
+            v3("uCR", &c.right);
+            v3("uCU", &c.up);
+            v3("uCF", &c.fwd);
+            f1("uFoc", c.f);
+            gl.uniform_2_f32(at("uCtr"), c.cx, c.cy);
+            v3("uStarP", &f.star);
+            v3("uPlanetP", &f.planet_p);
+            v3("uAxis", &f.axis);
+            v3("uGateP", &f.gate);
+            v3("uGateN", &f.gate_n);
+            gl.uniform_4_f32_slice(at("uMoon"), f.moons.as_flattened());
+            gl.uniform_4_f32_slice(at("uMoonD"), f.moon_d.as_flattened());
+            gl.uniform_4_f32_slice(at("uComet"), f.comets.as_flattened());
+            gl.uniform_1_f32_slice(at("uCometA"), &f.comet_a);
+            f1("uCpu", f.cpu);
+            f1("uLoad", f.load);
+            f1("uProcs", f.procs);
+            f1("uZomb", f.zomb);
+            f1("uOrbits", f.orbits);
+            f1("uNebula", f.nebula);
+            f1("uStarSpin", f.star_spin);
+            gl.uniform_2_f32(at("uNet"), f.net[0], f.net[1]);
+            // planet (projected) + life
             gl.uniform_2_f32(at("uC"), f.c.0, f.c.1);
-            gl.uniform_1_f32(at("uR"), f.r);
-            gl.uniform_1_f32(at("uRingReveal"), l.ring);
-            gl.uniform_1_f32(at("uRingScale"), l.scale);
-            gl.uniform_1_f32(at("uPlanetReveal"), l.planet);
-            gl.uniform_1_f32(at("uDissolve"), l.dissolve);
-            gl.uniform_1_f32(at("uFade"), l.fade);
-            gl.uniform_1_f32(at("uSeedAmt"), l.seed);
-            gl.uniform_1_f32(at("uTxtAmt"), 0.9);
-            gl.uniform_1_f32(at("uFlare"), l.flare);
-            gl.uniform_1_f32(at("uCorrupt"), l.corrupt);
-            gl.uniform_1_f32(at("uAtmo"), f.atmo);
-            gl.uniform_3_f32_slice(at("uL"), &f.light);
-            gl.uniform_3_f32_slice(at("uN"), &f.n);
-            gl.uniform_3_f32_slice(at("uE1"), &f.e1);
-            gl.uniform_3_f32_slice(at("uE2"), &f.e2);
+            f1("uR", f.r);
+            f1("uRingReveal", l.ring);
+            f1("uRingScale", l.scale);
+            f1("uPlanetReveal", l.planet);
+            f1("uDissolve", l.dissolve);
+            f1("uFade", l.fade);
+            f1("uSeedAmt", l.seed);
+            f1("uTxtAmt", 0.9);
+            f1("uFlare", l.flare);
+            f1("uCorrupt", l.corrupt);
+            f1("uAtmo", f.atmo);
+            v3("uL", &f.light);
+            v3("uN", &f.n);
+            v3("uE1", &f.e1);
+            v3("uE2", &f.e2);
             gl.uniform_1_f32_slice(at("uHeat"), &f.heat);
             gl.uniform_1_f32_slice(at("uScorch"), &f.scorch);
-            gl.uniform_3_f32_slice(at("uBite"), &f.bite);
-            gl.uniform_3_f32_slice(at("uRing"), &f.ring);
-            gl.uniform_3_f32_slice(at("uPal"), &flat(&f.pal));
-            gl.uniform_3_f32_slice(at("uPlanetHi"), &f.planet[0]);
-            gl.uniform_3_f32_slice(at("uPlanetMid"), &f.planet[1]);
-            gl.uniform_3_f32_slice(at("uPlanetLo"), &f.planet[2]);
-            gl.uniform_3_f32_slice(at("uRingCol"), &f.ring_col);
+            v3("uBite", &f.bite);
+            v3("uRing", &f.ring);
+            v3("uPal", f.pal.as_flattened());
+            v3("uPlanetHi", &f.planet[0]);
+            v3("uPlanetMid", &f.planet[1]);
+            v3("uPlanetLo", &f.planet[2]);
+            v3("uRingCol", &f.ring_col);
             gl.uniform_1_i32_slice(at("uRamp"), &ramp);
             gl.uniform_1_i32(at("uRampN"), self.ramp.len().clamp(1, 32) as i32);
             gl.uniform_1_i32_slice(at("uWord"), &word);
@@ -641,7 +875,7 @@ impl Gfx {
             // ---- pass 2: glyphs + bloom -> screen
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
             gl.viewport(0, 0, vw, vh);
-            gl.use_program(Some(cp));
+            gl.use_program(Some(self.compose));
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, self.cells);
             gl.uniform_1_i32(cat("uCells"), 0);
