@@ -63,7 +63,7 @@ The worlds sit close together, and the most frequent shot is an **overview** wit
 
 The director holds the camera by default (`camera = director`): clicking a world asks it to cut to that world's shot, and scrolling zooms. Set `camera = both` to steer yourself (the director takes back over 20 s after you stop) or `camera = manual` to keep it. `camera_speed` (0.25 – 3) sets how fast the director glides and cuts; `speed` sets the pace of everything. Steering needs the helper extension, which tells the wallpaper whether the pointer is over the desktop or over an app.
 
-The top-right corner holds a **system map**: a top-down view of the real system with orbits, the belt, every world, every ship as a dot in its kind's colour, and the camera with its field of view, captioned with what the director is filming. The status console sits below it; both are transparent.
+The top-left corner (next to the desktop icons) holds a **system map**: a top-down view of the real system with orbits, the belt, every world, every ship as a dot in its kind's colour, and the camera with its field of view, captioned with what the director is filming. The status console sits top-right; both are transparent.
 
 **Hover** over any ship, defender, moon, the star (a CPU core sector) or the planet (memory) to see what it really is:
 

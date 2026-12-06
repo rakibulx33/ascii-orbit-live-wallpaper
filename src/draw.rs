@@ -6,6 +6,8 @@ use crate::feed::{Kind, TIER_NAMES};
 use crate::sim::*;
 
 pub const F_BLANK: u8 = 1;
+/// Flag bit 1: dim the scene under this cell (smoked glass behind panels).
+pub const F_DIM: u8 = 2;
 /// Rows of the top-right system map.
 const MAP_H: i32 = 15;
 const RAMP: &[u8] = b" .:-=+*#%@";
@@ -38,6 +40,12 @@ impl Canvas<'_> {
             let i = (r as usize * self.cols + c as usize) * 4;
             self.buf[i] = 0;
             self.buf[i + 3] |= F_BLANK;
+        }
+    }
+    pub fn dim(&mut self, c: i32, r: i32) {
+        if c >= 0 && r >= 0 && (c as usize) < self.cols && (r as usize) < self.rows {
+            let i = (r as usize * self.cols + c as usize) * 4;
+            self.buf[i + 3] |= F_DIM;
         }
     }
     pub fn put(&mut self, x: f32, y: f32, ch: u8, pal: u8, bright: f32) {
@@ -624,26 +632,23 @@ impl Battle {
         }
     }
 
-    /// Rows the system map takes at the top of the HUD column (0 when there is none).
-    fn map_rows(&self) -> i32 {
-        if self.deco.orrery.is_empty() {
-            0
-        } else {
-            MAP_H + 1
-        }
-    }
-
-    /// Top-right system map: a framed, transparent top-down view of the real system.
+    /// Top-left system map: a framed, transparent top-down view of the real system.
     /// Orbits and belt, star, planet, moons, gate, every ship as a dot in its kind's
     /// colour, the camera with its field-of-view cone, a legend and what is being filmed.
     fn system_map(&self, cv: &mut Canvas) {
         use std::f32::consts::{PI, TAU};
         let d = &self.deco;
         let v = &self.view;
-        let c0 = (v.hud.0 / v.cw) as i32;
-        let r0 = (v.hud.1 / v.ch) as i32;
+        let c0 = (v.map.0 / v.cw) as i32;
+        let r0 = (v.map.1 / v.ch) as i32;
         let w = ((v.hud.2 / v.cw) as i32).clamp(30, 44);
         let dim = 0.4;
+        // smoked glass: the scene shows through the panel, dimmed, so the map reads
+        for r in 0..MAP_H {
+            for c in 0..w {
+                cv.dim(c0 + c, r0 + r);
+            }
+        }
         // frame: corners, a title notch and the caption in the bottom edge
         let edge = |cv: &mut Canvas, r: i32, ch: u8| {
             for i in 1..w - 1 {
@@ -765,7 +770,7 @@ impl Battle {
     fn console(&self, cv: &mut Canvas) {
         let v = &self.view;
         let c = (v.hud.0 / v.cw) as i32;
-        let r = (v.hud.1 / v.ch) as i32 + self.map_rows();
+        let r = (v.hud.1 / v.ch) as i32;
         let w = (v.hud.2 / v.cw) as usize;
         let head = if self.phase == Phase::War {
             let d = self.t - self.war.t0;
@@ -828,7 +833,7 @@ impl Battle {
         let v = &self.view;
         let s = &self.snap;
         let c = (v.hud.0 / v.cw) as i32;
-        let mut r = (v.hud.1 / v.ch) as i32 + self.map_rows();
+        let mut r = (v.hud.1 / v.ch) as i32;
         let w = (v.hud.2 / v.cw) as usize;
         let mut line = |cv: &mut Canvas, txt: &str, pal: u8, b: f32| {
             // transparent: the scene stays visible behind the status text

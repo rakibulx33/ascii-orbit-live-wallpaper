@@ -466,6 +466,8 @@ struct Geo {
     cols: i32,
     rows: i32,
     hud: (f32, f32, f32, f32),
+    /// system map, top-left of the left-most monitor, clear of the desktop icons
+    map: (f32, f32),
     txt_org: (i32, i32),
 }
 
@@ -504,6 +506,12 @@ fn geometry(l: &platform::Layout) -> Geo {
         cols: l.canvas.w / cw,
         rows: l.canvas.h / ch,
         hud,
+        map: {
+            let lw = l.works[(0..l.works.len())
+                .min_by_key(|&i| l.works[i].x)
+                .unwrap_or(0)];
+            (lw.x as f32 + lw.w as f32 * 0.07 + 10.0, lw.y as f32 + 24.0)
+        },
         txt_org: ((rw.x + 60) / cw, (rw.y + rw.h - 6 * ch - 10) / ch),
     }
 }
@@ -719,6 +727,7 @@ impl Scene {
         v.cols = g.cols as usize;
         v.rows = g.rows as usize;
         v.hud = g.hud;
+        v.map = g.map;
         v.spin = self.spin_ang;
         let body = |p: cam::V3, rad: f32| match c.project(p) {
             Some((x, y, z)) => (x, y, c.px(rad, z)),
@@ -1030,8 +1039,7 @@ impl Scene {
         d.orrery_rings = vec![
             (cam::PLANET_ORBIT / MAP_R, b'.'),
             (cam::GATE_ORBIT / MAP_R, b'.'),
-            (16.0 / MAP_R, b':'),
-            (18.5 / MAP_R, b':'),
+            (17.25 / MAP_R, b':'),
         ];
         // ships first (dim dots), worlds on top
         for o in self.objects(s, g).iter().take(s.ships.len()) {

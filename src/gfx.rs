@@ -513,6 +513,7 @@ void main(){
   int og = int(ov.r*255.+0.5);
   int fl = int(ov.a*255.+0.5);
   if((fl & 1) != 0){ glyph = 0; rgb = vec3(0.); }          // HUD / tooltip background
+  if((fl & 2) != 0){ rgb *= 0.18; }                         // smoked glass behind panels
   if(og > 0 && uFade > 0.05){ glyph = og; rgb = uPal[int(ov.g*255.+0.5)]*ov.b*1.25*mix(1.0, 0.5, uDissolve); }
   ivec2 sc = cell - uSeedOrg;
   if(sc.y==0 && sc.x>=0 && sc.x<7 && uSeedAmt>0.01){ glyph=uSeed[sc.x]; rgb=vec3(0.62,0.86,1.0)*uSeedAmt*(0.75+0.25*sin(t*6.)); }

@@ -373,6 +373,8 @@ pub struct View {
     pub gate: (f32, f32, f32),
     /// disk moons: (x, y, depth toward the viewer relative to the planet centre in px, radius px)
     pub moon_at: Vec<(f32, f32, f32, f32)>,
+    /// top-left corner of the system map (px)
+    pub map: (f32, f32),
 }
 
 impl View {
@@ -413,6 +415,7 @@ impl View {
             star: (0.0, 0.0, 0.0),
             gate: (0.0, 0.0, 0.0),
             moon_at: Vec::new(),
+            map: (24.0, 24.0),
         }
     }
     /// Where core sector `k` sits on the star's limb (screen px). The shader, hover and
