@@ -1,6 +1,6 @@
 # ascii-orbit
 
-**Your computer as a planet at war.** A live ASCII wallpaper for GNOME. Your CPU, RAM, disks and network make up the planet. Real processes that hog resources, leak memory, turn into zombies or open suspicious connections attack it as enemy ships. The more of the machine a process eats, the bigger its ship. The OS's own resource management defends the planet.
+**Your computer as a living solar system at war.** A live ASCII wallpaper for GNOME, filmed by a real 3D camera. Every subsystem is a world: the CPU is the star, RAM is a ringed planet, your disks are its moons, the network is a wormhole gate at the edge of the system. Real processes that hog resources, leak memory, turn into zombies or open suspicious connections fly in through the gate as enemy ships and attack the world they feed on. The more of the machine a process eats, the bigger its ship. The OS's own resource management defends the system.
 
 ![war](docs/img/war.png)
 
@@ -8,11 +8,13 @@ Everything on screen comes from your system, read once per second:
 
 | On screen | Is really |
 |---|---|
-| Planet core, 8 glowing wedges | CPU cores. Hot cores glow red, and their text scrolls faster |
-| Bright ring / shimmering band / faint ring | RAM used / page cache / free |
+| The star | CPU. It burns brighter with load and turns orange-red under pressure. 8 sectors are your cores: hot cores throw flares off the limb, hogs leave sunspots |
+| The ringed planet | RAM. Bright ring / shimmering band / faint ring = used / page cache / free. City lights on the night side are cached pages |
 | Thin outer ring | Swap. It turns red as it fills |
-| Particles flowing around the limb | Network traffic |
-| Moons `(o)` `(O)` | Your disks, with fill level. They flash while busy |
+| Moons | Your disks. Darker = fuller, dust plumes while busy, cracks while a miner eats them |
+| The wormhole gate | Network. Its event horizon swirls inward with download, outward with upload |
+| Asteroid belt | Your processes: denser with more of them. Zombies glow red |
+| Comets | A burst of new processes |
 | **HOG** gunship `=#>` | A process burning CPU for 3 s or more |
 | **LEECH** tanker `(oOOo)` | A process holding more than 3% of RAM, or growing more than 50 MB/min |
 | **MINER** driller `[=V=]` | A process doing disk I/O at more than 5 MB/s |
@@ -45,7 +47,21 @@ if kill firefox[4821] +1.8G ram
 
 ![victory](docs/img/victory.png)
 
-**Hover** over any ship, defender, moon, core wedge or the ring to see what it really is:
+## The camera
+
+A **director** films the system on its own. It cuts between shots that follow what the machine is doing: a slow orbit of the memory world, a pass through the ring plane, the view from above, the star close up, the gate, a moon flyby, and the whole system. A war cuts to the battle, and the end of a war pulls back to the whole system. Each shot is named in a small title card as it starts.
+
+![system](docs/img/system.png)
+
+**Take over** any time:
+- Move the pointer over bare desktop to steer. Left and right orbit the camera, up and down tilt it.
+- Scroll to zoom, from the whole system down to a moon's surface.
+- Click a world to fly to it.
+- Rest the pointer on a world and the camera leans in.
+
+The director takes the camera back 20 s after you stop. Set `camera = director` or `camera = manual` to keep only one of them. Steering needs the helper extension, which tells the wallpaper whether the pointer is over the desktop or over an app.
+
+**Hover** over any ship, defender, moon, the star (a CPU core sector) or the planet (memory) to see what it really is:
 
 ![hover](docs/img/hover.png)
 
@@ -125,7 +141,7 @@ It needs X11 or Xwayland (on by default in GNOME) and OpenGL 3.3. Flatpak and Sn
 
 **Why is `gnome-shell` a HOG?** It is using CPU, usually because it is compositing video or animations. The wallpaper shows the truth, including about the desktop itself.
 
-**My machine is idle but it says WAR.** Look at the HUD. Usual causes are high memory use, swap activity, or a burst of I/O stalls (`psi`). Hover the core and the ring for numbers.
+**My machine is idle but it says WAR.** Look at the HUD. Usual causes are high memory use, swap activity, or a burst of I/O stalls (`psi`). Hover the star and the planet for numbers.
 
 **Does it slow my computer down?** See *Cost*. Its own usage appears at the bottom of the HUD as `observer (self)`.
 
@@ -136,6 +152,8 @@ cargo test                                   # parsers, classifier, war logic, H
 ascii-orbit record /tmp/live.jsonl 90        # capture live data
 tools/stress.sh all                          # harmless named threats: cpu, mem, zombies, listener, io
 ascii-orbit --snap out.png --replay tests/fixtures/war.jsonl --until war+20 --ptr 276,712
+ascii-orbit --snap out.png --shot ringplane                  # any director shot
+ascii-orbit --snap out.png --cam 0.8,0.4,9 --focus star      # yaw,pitch (rad), distance
 ```
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [CONTRIBUTING.md](CONTRIBUTING.md).

@@ -1,10 +1,12 @@
 # Architecture
 
-One Rust binary with a single thread and one `poll()` loop. A small GNOME Shell extension supplies the session state.
+One Rust binary with two threads: a sampler thread reads `/proc` once per second and sends snapshots over a bounded channel, and the main thread runs one `poll()` loop for everything else. A slow `/proc` scan or a dead network mount can never freeze a frame. A small GNOME Shell extension supplies the session state.
 
 ```
 main.rs   poll(X11 fd, D-Bus fds, mouse fds, timer)
- ├─ feed.rs     1 Hz   /proc -> Snapshot (pure parsers + hostility classifier)
+ ├─ feed.rs     1 Hz   /proc -> Snapshot (pure parsers + hostility classifier), sampler thread
+ ├─ cam.rs      per frame  the solar system (world positions from time), pinhole camera,
+ │                         springs, director shots, manual steering, picking
  ├─ broker.rs   async  extension: Pointer / State / OverDesktop, UPower OnBattery
  ├─ input.rs    opt.   evdev mice: motion wake + click pulse
  ├─ sim.rs      30 Hz  the war: ships, defenders, rockets, phases, commander AI
@@ -25,7 +27,8 @@ main.rs   poll(X11 fd, D-Bus fds, mouse fds, timer)
    - Updates the planet uniforms: core heat, ring bands, atmosphere.
    - Reconciles ships by `(pid, starttime)`, so a reused pid is a different ship.
    - When a ship disappears from the hostile list, that is a kill. It is credited to the defender type that hunts that kind of ship.
-3. `Battle::tick()` runs at a fixed 30 Hz. It handles phases, the commander utility AI (re-planned every second, weights learned from war outcomes), motion, fire, shots, rockets and sparks. It is **deterministic**: it never reads the wall clock or the OS. The same snapshots fed at the same ticks with the same seed produce the same state; a test enforces this.
+3. The sim works in screen space around the projected planet: each frame `Scene::view()` projects the worlds through the camera into a `View` (planet centre, radius, ring basis, and where the star, gate and moons are on screen). Ships live around their home world (hogs the star, intruders the gate, the rest the planet) and arrive through the gate.
+   `Battle::tick()` runs at a fixed 30 Hz. It handles phases, the commander utility AI (re-planned every second, weights learned from war outcomes), motion, fire, shots, rockets and sparks. It is **deterministic**: it never reads the wall clock or the OS. The same snapshots fed at the same ticks with the same seed produce the same state; a test enforces this.
 4. `Battle::stamp()` writes one texel per character cell into the overlay:
 
    | Channel | Meaning |
@@ -37,7 +40,7 @@ main.rs   poll(X11 fd, D-Bus fds, mouse fds, timer)
 
    The overlay is uploaded only on frames where the sim ticked.
 5. `Gfx::render()` draws in two passes.
-   - **Pass 1** evaluates the scene once per cell into an RGBA16F texture (`rgb` + glyph id), then generates mipmaps.
+   - **Pass 1** casts one ray per character cell from the camera and evaluates the scene into an RGBA16F texture (`rgb` + glyph id), then generates mipmaps. The worlds are analytic: ray–sphere for the star, planet and moons, ray–plane for the rings, the gate and the ecliptic (belt, orbit lines). The sky is a function of the ray direction only, so stars turn with the camera; each star and asteroid is drawn only by the cell its centre projects into, so it stays one glyph.
    - **Pass 2** draws each glyph 1:1 from the embedded font atlas, adds bloom from mip levels, tonemaps and dithers.
 
 ## Window layering (GNOME, important)
@@ -61,7 +64,11 @@ main.rs   poll(X11 fd, D-Bus fds, mouse fds, timer)
 | Any monitor fullscreen | ≤ `idle_fps` |
 | On battery | ≤ `battery_fps` (12) |
 
-`stats.json` (`~/.cache/ascii-orbit/`) records its own costs every 10 s: `ms_sample_per_s`, `ms_sim_per_frame` and `ms_gl_per_frame`.
+Frames are paced on a fixed cadence (the period is added, never restarted from the wake time) and the poll timeout rounds up, so the loop neither drifts nor spins. After a stall the sim runs at most 0.1 s of ticks, so it slows down rather than jumps.
+
+`stats.json` (`~/.cache/ascii-orbit/`) records its own costs every 10 s: `ms_sample_per_s`, `ms_sim_per_frame`, `ms_gl_per_frame`, and hitch telemetry: `hitches` (frames later than 2 periods), `max_gap_ms` and `max_swap_ms` (time spent in the buffer swap, i.e. waiting on the compositor).
+
+D-Bus calls to the extension that get no reply within 1.5 s are dropped and retried, and while paused the wallpaper re-asks the shell state every 10 s, so a lost reply or signal can never freeze the pointer or leave it paused.
 
 ## Shell extension (`shell-extension/`, D-Bus `local.AsciiOrbit`)
 

@@ -812,7 +812,7 @@ impl Scene {
             cpu: snap.cpu,
             load: self.stress,
             procs: (snap.nprocs as f32 / 700.0).clamp(0.05, 1.0),
-            zomb: (snap.zombies as f32 / 10.0).min(0.6),
+            zomb: (snap.zombies as f32 / 30.0).min(0.35),
             orbits: if cfg.orbit_lines { 1.0 } else { 0.0 },
             nebula: cfg.nebula,
             star_spin: self.orbit_t * 0.02,
@@ -844,7 +844,12 @@ impl Scene {
                 let show = match cfg.labels {
                     config::Labels::Off => false,
                     config::Labels::Always => true,
-                    config::Labels::Auto => all || hovered == Some(b) || focus == Some(b),
+                    // the wide shot names the big worlds; moons only when looked at
+                    config::Labels::Auto => {
+                        (all && !matches!(b, Body::Moon(_)))
+                            || hovered == Some(b)
+                            || focus == Some(b)
+                    }
                 };
                 let p = w.pos(b);
                 let rad = cam::World::radius(b);

@@ -16,7 +16,8 @@ DEFAULTS = {
     "fps": "30", "idle_fps": "15", "battery_fps": "12",
     "intensity": "0.6", "bloom": "0.3", "cursor": "0.4",
     "console": "mini", "privacy": "off", "monitors": "all", "clicks": "on",
-    "speed": "1.0", "spin": "1.0", "zoom_min": "0.6", "zoom_max": "1.8",
+    "speed": "1.0", "spin": "1.0", "zoom_min": "0.25", "zoom_max": "3.0",
+    "camera": "both", "labels": "auto", "orbit_lines": "on", "nebula": "0.6", "shot_titles": "on",
     "color_drift": "on", "drift_minutes": "4",
     "planet_hi": "#8ff5d8", "planet_mid": "#2fb5d0", "planet_lo": "#6a3fd0",
     "ring": "#f2c879",
@@ -24,7 +25,8 @@ DEFAULTS = {
 RANGES = {
     "fps": (2, 60), "idle_fps": (1, 60), "battery_fps": (1, 60),
     "intensity": (0.2, 1.5), "bloom": (0, 1), "cursor": (0, 2),
-    "speed": (0.4, 2), "spin": (0, 2), "zoom_min": (0.3, 1), "zoom_max": (1, 3),
+    "speed": (0.4, 2), "spin": (0, 2), "zoom_min": (0.15, 1), "zoom_max": (1, 4),
+    "nebula": (0, 1),
     "drift_minutes": (1, 30),
 }
 HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -378,11 +380,17 @@ def main():
             self.switch(c, "color_drift", "Drifting colours", "Colours slowly circle the hue wheel")
             self.spin(c, "drift_minutes", "Drift cycle (minutes)", "Time for one full colour loop")
 
+            sp = self.group("Space", "The scenery around the system.")
+            self.scale(sp, "nebula", "Nebula", "Coloured haze in the deep sky")
+            self.switch(sp, "orbit_lines", "Orbit lines", "Faint dotted orbits on the system plane")
+            self.combo(sp, "labels", "World labels", "Name tags with live numbers",
+                       [("auto", "When looked at or hovered"), ("always", "Always"), ("off", "Off")])
+
             e = self.group("Light")
             self.scale(e, "intensity", "Brightness", "Overall picture brightness")
             self.scale(e, "bloom", "Glow", "Soft halo around bright symbols")
             self.scale(e, "cursor", "Cursor effect", "Mouse glow, wake and ripple")
-            return self.page(g, c, e)
+            return self.page(g, c, sp, e)
 
         def rgba(self, hexs):
             r = Gdk.RGBA()
@@ -421,10 +429,14 @@ def main():
                                              for b, v in self.speed_btns]
             self.scale(g, "speed", "Fine speed", "Anywhere from 0.4x to 2x")
             self.scale(g, "spin", "Planet spin", "0 keeps the planet still")
-            c = self.group("Camera")
-            self.scale(c, "zoom_min", "Zoom out limit", "How far the scroll wheel can pull back")
-            self.scale(c, "zoom_max", "Zoom in limit", "How close the scroll wheel can go")
-            self.switch(c, "clicks", "Click shockwave", "Click the desktop for a ripple (needs the input group)")
+            c = self.group("Camera", "A director films the system; move or scroll over the desktop to take over, "
+                                     "click a world to fly to it.")
+            self.combo(c, "camera", "Who holds the camera", "The director comes back 20 s after you stop",
+                       [("both", "Director, until I steer"), ("director", "Director only"), ("manual", "Me only")])
+            self.switch(c, "shot_titles", "Shot titles", "Name each camera shot as it starts")
+            self.scale(c, "zoom_min", "Zoom out limit", "Below 1 pulls back toward the whole system")
+            self.scale(c, "zoom_max", "Zoom in limit", "Above 1 flies in close")
+            self.switch(c, "clicks", "Click shockwave", "Click empty space for a ripple (needs the input group)")
             return self.page(g, c)
 
         def page_perf(self):

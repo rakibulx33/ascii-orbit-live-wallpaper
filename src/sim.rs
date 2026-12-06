@@ -1934,16 +1934,17 @@ impl Battle {
         if best.is_some() {
             return best.map(|b| b.1);
         }
+        // the star is the CPU: which core sector is under the pointer
+        let (sx, sy) = (px - v.star.0, py - v.star.1);
+        if v.star.2 > 0.0 && sx * sx + sy * sy < v.star.2 * v.star.2 {
+            let a = sy.atan2(sx);
+            let k = (((a + PI).rem_euclid(TAU) / TAU * SECTORS as f32) as usize).min(SECTORS - 1);
+            return Some(Target::Core(k));
+        }
         let (dx, dy) = (px - v.c.0, v.c.1 - py);
         if dx * dx + dy * dy < v.r * v.r {
-            // which core sector (same angle convention as the shader's heat lookup)
-            let z = (v.r * v.r - dx * dx - dy * dy).sqrt();
-            let p = [dx, dy, z];
-            let th = (p[0] * v.e2[0] + p[1] * v.e2[1] + p[2] * v.e2[2])
-                .atan2(p[0] * v.e1[0] + p[1] * v.e1[1] + p[2] * v.e1[2]);
-            let k = (((th - v.spin + PI).rem_euclid(TAU) / TAU * SECTORS as f32) as usize)
-                .min(SECTORS - 1);
-            return Some(Target::Core(k));
+            // the planet is memory
+            return Some(Target::Ring);
         }
         // ring plane hit
         if v.n[2].abs() > 0.05 {
@@ -2281,7 +2282,14 @@ mod tests {
         let (sx, sy) = (b.ships[0].x, b.ships[0].y);
         assert_eq!(b.pick(sx + 3.0, sy), Some(Target::Ship(0)));
         let c = b.view.c;
-        assert!(matches!(b.pick(c.0, c.1 - 10.0), Some(Target::Core(_))));
+        assert!(matches!(b.pick(c.0, c.1 - 10.0), Some(Target::Ring)));
+        // the star is the CPU: hovering it names a core sector
+        b.view.star = (c.0 + 900.0, c.1, 60.0);
+        b.ships.clear();
+        assert!(matches!(
+            b.pick(c.0 + 900.0, c.1 - 20.0),
+            Some(Target::Core(_))
+        ));
         let (rx, ry, _) = b.view.plane_pt(b.view.r * 1.6, 0.0);
         assert!(matches!(
             b.pick(rx, ry),

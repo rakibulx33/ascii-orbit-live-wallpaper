@@ -499,13 +499,31 @@ impl Battle {
     fn deco(&self, cv: &mut Canvas, hud: bool) {
         let d = &self.deco;
         let v = &self.view;
+        // label boxes already placed (col, row, width): later labels step clear of them
+        let mut used: Vec<(i32, i32, i32)> = Vec::new();
+        let (ux, uy) = (
+            std::f32::consts::FRAC_1_SQRT_2,
+            -std::f32::consts::FRAC_1_SQRT_2,
+        );
         for l in &d.labels {
+            let w = l.head.len().max(l.sub.len()) as i32 + 2;
+            let cell_at = |len: f32| {
+                let x = l.x + ux * (l.r + v.cw + len);
+                let y = l.y + uy * (l.r + v.ch * 0.5 + len);
+                ((x / v.cw).floor() as i32, (y / v.ch).floor() as i32)
+            };
+            let hits = |(c, r): (i32, i32), used: &[(i32, i32, i32)]| {
+                used.iter()
+                    .any(|&(c2, r2, w2)| c < c2 + w2 && c2 < c + w && (r - r2).abs() < 4)
+            };
             // leader: from the limb up and out at 45 degrees, then a short shelf
-            let (ux, uy) = (
-                std::f32::consts::FRAC_1_SQRT_2,
-                -std::f32::consts::FRAC_1_SQRT_2,
-            );
-            let len = (v.ch * 2.6).max(l.r * 0.25);
+            let mut len = (v.ch * 2.6).max(l.r * 0.25);
+            for _ in 0..6 {
+                if !hits(cell_at(len), &used) {
+                    break;
+                }
+                len += v.ch * 3.0;
+            }
             let (x0, y0) = (l.x + ux * (l.r + v.cw), l.y + uy * (l.r + v.ch * 0.5));
             let steps = (len / v.ch) as i32;
             for k in 0..steps {
@@ -515,10 +533,13 @@ impl Battle {
             let (x1, y1) = (x0 + ux * len, y0 + uy * len);
             let c = (x1 / v.cw).floor() as i32;
             let r = (y1 / v.ch).floor() as i32;
-            let w = l.head.len().max(l.sub.len()) as i32;
-            for i in 0..w + 1 {
+            used.push((c, r, w));
+            for i in 0..w - 1 {
                 cv.cell(c + i, r + 1, b'-', P_HUD_DIM, 0.35);
             }
+        }
+        // text after every leader, so no leader line ever cuts through a label
+        for (l, &(c, r, _)) in d.labels.iter().zip(&used) {
             cv.text(c + 1, r - 1, &l.head, l.pal, 0.95, true);
             cv.text(c + 1, r, &l.sub, P_HUD_DIM, 0.75, true);
         }
