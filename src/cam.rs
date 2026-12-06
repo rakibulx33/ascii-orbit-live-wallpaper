@@ -40,8 +40,8 @@ pub fn norm(a: V3) -> V3 {
 pub const STAR_R: f32 = 2.4;
 pub const PLANET_R: f32 = 1.0;
 pub const PLANET_ORBIT: f32 = 15.0;
-pub const MOON_R: f32 = 0.30;
-pub const GATE_R: f32 = 1.7;
+pub const MOON_R: f32 = 0.45;
+pub const GATE_R: f32 = 2.4;
 pub const GATE_ORBIT: f32 = 27.0;
 pub const MAX_MOONS: usize = 4;
 /// The ring's outer edge (swap ring) in planet radii, as drawn by the shader.
@@ -306,8 +306,8 @@ impl Shot {
             Shot::Battle => (Body::Planet, 0.20, 9.0, 0.012),
             Shot::TopDown => (Body::Planet, 1.32, 10.5, 0.020),
             Shot::StarClose => (Body::Star, 0.16, 11.0, 0.022),
-            Shot::GateWatch => (Body::Gate, 0.22, 8.5, 0.030),
-            Shot::MoonFly => (Body::Moon(0), 0.22, 2.6, 0.050),
+            Shot::GateWatch => (Body::Gate, 0.22, 11.0, 0.030),
+            Shot::MoonFly => (Body::Moon(0), 0.22, 3.4, 0.050),
             Shot::PullBack => (Body::Star, 0.55, 44.0, 0.008),
         }
     }
@@ -468,8 +468,8 @@ impl Rig {
                 let d = self.mdist.unwrap_or(match self.focus {
                     Body::Star => 11.0,
                     Body::Planet => 7.6,
-                    Body::Moon(_) => 2.6,
-                    Body::Gate => 8.5,
+                    Body::Moon(_) => 3.4,
+                    Body::Gate => 11.0,
                 });
                 (self.focus, self.mpitch, d, 0.0)
             }

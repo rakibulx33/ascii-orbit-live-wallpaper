@@ -87,6 +87,11 @@ impl Mice {
         self.denied = denied && self.devs.is_empty();
     }
 
+    /// Any mouse or touchpad open? Then motion events tell us when the pointer moves.
+    pub fn live(&self) -> bool {
+        !self.devs.is_empty()
+    }
+
     /// fds to poll (empty while throttled after recent motion).
     pub fn fds(&self) -> Vec<i32> {
         if Instant::now() < self.quiet_until {

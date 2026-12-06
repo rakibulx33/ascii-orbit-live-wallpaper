@@ -41,7 +41,8 @@ main.rs   poll(X11 fd, D-Bus fds, mouse fds, timer)
    The overlay is uploaded only on frames where the sim ticked.
 5. `Gfx::render()` draws in two passes.
    - **Pass 1** casts one ray per character cell from the camera and evaluates the scene into an RGBA16F texture (`rgb` + glyph id), then generates mipmaps. The worlds are analytic: ray–sphere for the star, planet and moons, ray–plane for the rings, the gate and the ecliptic (belt, orbit lines). The sky is a function of the ray direction only, so stars turn with the camera; each star and asteroid is drawn only by the cell its centre projects into, so it stays one glyph.
-   - **Pass 2** draws each glyph 1:1 from the embedded font atlas, adds bloom from mip levels, tonemaps and dithers.
+   - A small **bloom pass** blurs the cell field once per cell (two mip levels) into a cell-sized texture.
+   - **Pass 2** draws each glyph 1:1 from the embedded font atlas, adds the bloom with one bilinear fetch, tonemaps and dithers. This per-pixel pass is most of the GPU time, so it does as little as possible.
 
 ## Window layering (GNOME, important)
 
@@ -64,9 +65,11 @@ main.rs   poll(X11 fd, D-Bus fds, mouse fds, timer)
 | Any monitor fullscreen | ≤ `idle_fps` |
 | On battery | ≤ `battery_fps` (12) |
 
+With evdev mice available, the pointer is only asked of GNOME Shell while the mouse moves (plus a 1 s backstop), so an idle pointer costs the shell nothing.
+
 Frames are paced on a fixed cadence (the period is added, never restarted from the wake time) and the poll timeout rounds up, so the loop neither drifts nor spins. After a stall the sim runs at most 0.1 s of ticks, so it slows down rather than jumps.
 
-`stats.json` (`~/.cache/ascii-orbit/`) records its own costs every 10 s: `ms_sample_per_s`, `ms_sim_per_frame`, `ms_gl_per_frame`, and hitch telemetry: `hitches` (frames later than 2 periods), `max_gap_ms` and `max_swap_ms` (time spent in the buffer swap, i.e. waiting on the compositor).
+`stats.json` (`~/.cache/ascii-orbit/`) records its own costs every 10 s: `ms_sample_per_s`, `ms_sim_per_frame`, `ms_gl_per_frame` (CPU side), `ms_gpu_per_frame` (GPU timer queries, read a frame late so nothing waits), and hitch telemetry: `hitches` (frames later than 2 periods), `max_gap_ms` and `max_swap_ms` (time spent in the buffer swap, i.e. waiting on the compositor).
 
 D-Bus calls to the extension that get no reply within 1.5 s are dropped and retried, and while paused the wallpaper re-asks the shell state every 10 s, so a lost reply or signal can never freeze the pointer or leave it paused.
 

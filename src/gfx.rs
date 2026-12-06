@@ -47,7 +47,7 @@ uniform int uTxt[200]; uniform ivec2 uTxtOrg;
 uniform int uSeed[7]; uniform ivec2 uSeedOrg;
 
 const float PI = 3.14159265, TAU = 6.2831853;
-const float STAR_R = 2.4, PLANET_R = 1.0, MOON_R = 0.30, GATE_R = 1.7;
+const float STAR_R = 2.4, PLANET_R = 1.0, MOON_R = 0.45, GATE_R = 2.4;
 const float ORBIT_P = 15.0, ORBIT_G = 27.0, BELT0 = 19.5, BELT1 = 23.0;
 
 uint pcg(uint v){ uint s=v*747796405u+2891336453u; uint w=((s>>((s>>28u)+4u))^s)*277803737u; return (w>>22u)^w; }
@@ -278,28 +278,31 @@ void main(){
   for(int i=0;i<4;i++){
     if(uMoon[i].w < 0.5) continue;
     vec3 mc = uMoon[i].xyz;
-    float tm = sphere(ro, rd, mc, MOON_R);
+    // never smaller than ~1.5 cells on screen, so a far moon still reads as a moon
+    float mr = max(MOON_R, length(mc-ro)*cellA*0.75);
+    float tm = sphere(ro, rd, mc, mr);
     vec4 md = uMoonD[i];
     if(tm < best){
       best = tm;
       vec3 hp = ro + rd*tm;
       vec3 n = normalize(hp - mc);
-      vec3 Lm = normalize(uStarP - hp);
+      vec3 Lm = normalize(uStarP - mc);
       float lit = sat(dot(n, Lm))*0.95 + 0.07;
       float mu = sat(-dot(n, rd));
       float lon = atan(n.z, n.x), la = asin(clamp(n.y,-1.,1.));
       float cr = vnoise(n*4.0 + float(i)*7.) * 0.6 + vnoise(n*9.0 + float(i)*3.)*0.4;
-      float br = lit*(0.45 + 0.55*mu)*(1.0 - 0.40*md.x)*(0.55 + 0.75*smoothstep(0.30, 0.65, cr));
+      float br = lit*(0.45 + 0.55*mu)*(1.0 - 0.22*md.x)*(0.55 + 0.75*smoothstep(0.30, 0.65, cr));
       const int MR[9] = int[9](14, 26, 13, 29, 11, 10, 3, 5, 32);   // . : - = + * # % @
       glyph = br < 0.04 ? 0 : MR[clamp(int(pow(sat(br*1.25), 0.8)*8.), 0, 8)];
-      vec3 c = mix(vec3(0.70,0.78,0.86), vec3(0.55,0.50,0.62), md.x);
+      vec3 tintM = i==0 ? vec3(0.70,0.88,1.0) : (i==1 ? vec3(1.0,0.86,0.62) : (i==2 ? vec3(1.0,0.70,0.78) : vec3(0.65,1.0,0.80)));
+      vec3 c = mix(tintM, tintM*vec3(0.75,0.68,0.80), md.x);
       if(md.z > 0.08 && hsh(cell, int(t*3.)+i) < md.z*0.5){ glyph = (hsh(cell,i+7) > 0.5 ? 35 : 120)-32; c = vec3(1.0,0.45,0.25); }
-      rgb = c*(0.15 + 1.25*br)*(1.0+0.6*excite)*uFade;
+      rgb = c*(0.22 + 1.45*br)*(1.0+0.6*excite)*uFade;
     } else {
       // I/O dust plume around a busy disk
       vec3 oc = ro - mc; float tc = -dot(oc, rd);
       if(md.y > 0.02 && tc > 0. && tc < best){
-        float d = length(oc + rd*tc)/MOON_R;
+        float d = length(oc + rd*tc)/mr;
         if(d > 1.0 && d < 2.6){
           float k = hsh(ivec2(int(atan(dot(oc+rd*tc, uCU), dot(oc+rd*tc, uCR))*12. + t*2.), int(d*5.)), 95+i);
           if(k < md.y*0.5*(2.6-d)){ glyph = 46-32; rgb = vec3(0.75,0.65,0.5)*0.45*uFade; best = tc; }
@@ -316,22 +319,22 @@ void main(){
     vec3 gx = normalize(cross(uGateN, vec3(0.,1.,0.))), gy = cross(gx, uGateN);
     float ang = atan(dot(hp,gy), dot(hp,gx));
     float net = sat(uNet.x + uNet.y);
-    if(abs(rg - GATE_R) < 0.20){
+    if(abs(rg - GATE_R) < 0.30){
       best = tg;
       float seg = fract(ang/TAU*24. + t*0.05);
       glyph = (seg < 0.5 ? 35 : 61) - 32;
       float pulseG = 0.55 + 0.45*sin(ang*3. - t*(1.0+3.0*net));
-      rgb = mix(vec3(0.45,0.35,0.95), vec3(0.35,0.95,0.95), pulseG)*(0.45+0.6*net)*uFade;
-    } else if(rg < GATE_R - 0.20){
+      rgb = mix(vec3(0.55,0.45,1.0), vec3(0.40,1.0,1.0), pulseG)*(0.85+0.6*net)*uFade;
+    } else if(rg < GATE_R - 0.30){
       // event horizon: traffic swirls in (rx) and out (tx)
       float dir = uNet.x >= uNet.y ? 1.0 : -1.0;
       float s = ang + 2.4/(rg+0.25) + dir*t*(0.5+2.5*net);
       float k = hsh(ivec2(int(floor(s*7.)), int(floor(rg*6.))), 71);
-      float fill = 0.12 + 0.55*net;
+      float fill = 0.22 + 0.55*net;
       if(k < fill){
         best = tg;
         glyph = (k < fill*0.3 ? 42 : (k < fill*0.6 ? 58 : 46)) - 32;
-        rgb = mix(vec3(0.55,0.30,0.95), vec3(0.40,1.0,0.90), sat(1.0-rg/GATE_R))*(0.30+0.55*net)*uFade;
+        rgb = mix(vec3(0.60,0.35,1.0), vec3(0.45,1.0,0.95), sat(1.0-rg/GATE_R))*(0.55+0.6*net)*uFade;
       }
     }
   }
@@ -349,7 +352,7 @@ void main(){
       vec2 bf = floor(vec2((ea + rot)*re, re)*1.6);
       ivec2 b = ivec2(bf);
       float k = hsh(b, 83);
-      float fill = 0.10 + 0.45*uProcs;
+      float fill = 0.16 + 0.50*uProcs;
       vec2 rc = (bf + 0.2 + 0.6*vec2(hsh(b, 85), hsh(b, 86)))/1.6;
       float ra = rc.x/max(rc.y, 1.) - rot;
       vec3 rw = vec3(cos(ra)*rc.y, (hsh(b, 87)-0.5)*0.6, sin(ra)*rc.y) - ro;
@@ -359,7 +362,7 @@ void main(){
         best = te;
         bool zomb = hsh(b, 84) < uZomb;
         glyph = (k < fill*0.25 ? 111 : (k < fill*0.6 ? 46 : 39)) - 32;
-        rgb = (zomb ? vec3(0.85,0.25,0.20) : vec3(0.62,0.58,0.52))*0.42*uFade;
+        rgb = (zomb ? vec3(0.95,0.30,0.22) : vec3(0.78,0.72,0.62))*0.65*uFade;
       }
     }
     if(uOrbits > 0.01){
@@ -367,7 +370,7 @@ void main(){
         float ro2 = i==0 ? ORBIT_P : ORBIT_G;
         if(abs(re - ro2) < tol && fract(ea*ro2*0.35) < 0.28){
           best = te; glyph = 46-32;
-          rgb = vec3(0.35,0.50,0.75)*0.32*uOrbits*uFade;
+          rgb = vec3(0.40,0.58,0.85)*0.50*uOrbits*uFade;
         }
       }
     }
@@ -404,13 +407,13 @@ void main(){
         break;
       }
     }
-    if(glyph == 0){
-      // nebula and the galactic band: faint glyph haze
+    if(glyph == 0 && hsh(cell, 5) < 0.22){
+      // nebula and the galactic band: faint glyph haze (noise only for the cells that may draw)
       float nb = fbm(rd*1.7 + vec3(0., 0., t*0.002));
       float neb = smoothstep(0.55, 0.85, nb)*uNebula;
       float band = milky*smoothstep(0.35, 0.8, fbm(rd*5.0))*0.7;
       float v = max(neb, band);
-      if(v > 0.05 && hsh(cell, 5) < v*0.22){
+      if(v > 0.05 && hsh(cell, 5) < v*0.22){  // same hash as the gate above
         glyph = (v > 0.6 && hsh(cell, 6) < 0.3 ? 58 : 46) - 32;
         vec3 nc = mix(vec3(0.45,0.22,0.70), vec3(0.18,0.55,0.70), fbm(rd*3.1+11.));
         nc = mix(nc, vec3(0.70,0.72,0.85), band/(band+neb+1e-3));
@@ -471,17 +474,28 @@ void main(){
   outC = vec4(rgb, float(glyph));
 }"#;
 
+/// Bloom once per cell (two mip levels of the cell field), so the per-pixel pass
+/// needs one bilinear fetch instead of two trilinear mip fetches.
+pub const BLOOM: &str = r#"#version 330 core
+out vec4 o;
+uniform sampler2D uCells; uniform vec2 uGridF; uniform float uBloom2;
+void main(){
+  vec2 uv = gl_FragCoord.xy/uGridF;
+  vec3 b = 0.6*textureLod(uCells, uv, 1.5).rgb;
+  if(uBloom2 > 0.) b += 0.4*textureLod(uCells, uv, 3.2).rgb;
+  o = vec4(b, 1.);
+}"#;
+
 pub const COMPOSE: &str = r#"#version 330 core
 out vec4 o;
-uniform sampler2D uCells; uniform sampler2D uAtlas;
-uniform vec2 uRes; uniform ivec2 uCellPx; uniform ivec2 uGrid; uniform float uGain, uBloom, uBloom2;
+uniform sampler2D uCells; uniform sampler2D uAtlas; uniform sampler2D uBloomT;
+uniform vec2 uRes; uniform ivec2 uCellPx; uniform ivec2 uGrid; uniform float uGain, uBloom;
 float hh(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233)))*43758.5453); }
 void main(){
   ivec2 px = ivec2(int(gl_FragCoord.x), int(uRes.y - gl_FragCoord.y));
   ivec2 cell = min(px / uCellPx, uGrid - 1);
   vec2 uvb = gl_FragCoord.xy/uRes;
-  vec3 bloom = 0.6*textureLod(uCells, uvb, 1.5).rgb;
-  if(uBloom2 > 0.) bloom += 0.4*textureLod(uCells, uvb, 3.2).rgb;
+  vec3 bloom = texture(uBloomT, uvb).rgb;
   vec2 v = uvb - 0.5;
   vec3 col = vec3(0.010,0.014,0.026)*(1.0 - 1.26*dot(v,v)) + bloom*uBloom*uGain;
   vec4 d = texelFetch(uCells, ivec2(cell.x, uGrid.y-1-cell.y), 0);
@@ -564,18 +578,28 @@ pub struct Gfx {
     pub gl: glow::Context,
     scene: glow::Program,
     compose: glow::Program,
+    bloom_p: glow::Program,
     vao: glow::VertexArray,
     fbo: glow::Framebuffer,
+    fbo_b: glow::Framebuffer,
     atlas: Option<glow::Texture>,
     cells: Option<glow::Texture>,
+    bloom: Option<glow::Texture>,
     over: Option<glow::Texture>,
     /// uniform locations, looked up once from the shader source
     sl: HashMap<&'static str, glow::UniformLocation>,
     cl: HashMap<&'static str, glow::UniformLocation>,
+    bl: HashMap<&'static str, glow::UniformLocation>,
     pub cols: i32,
     pub rows: i32,
     pub sc: i32,
     ramp: Vec<i32>,
+    /// GPU timer queries (ping-pong, read a frame later so nothing ever waits)
+    queries: [Option<glow::Query>; 2],
+    pending: [bool; 2],
+    qi: usize,
+    /// GPU time measured since the last `take_gpu_ms` (sum ms, frames)
+    gpu: (f32, u32),
 }
 
 /// Every `uniform` declared in `src`, by name.
@@ -630,24 +654,41 @@ impl Gfx {
     pub fn new(gl: glow::Context) -> Result<Gfx, String> {
         let scene = program(&gl, SCENE)?;
         let compose = program(&gl, COMPOSE)?;
-        let (vao, fbo) = unsafe { (gl.create_vertex_array()?, gl.create_framebuffer()?) };
+        let bloom_p = program(&gl, BLOOM)?;
+        let (vao, fbo, fbo_b) = unsafe {
+            (
+                gl.create_vertex_array()?,
+                gl.create_framebuffer()?,
+                gl.create_framebuffer()?,
+            )
+        };
         let ramp: Vec<i32> = RAMP
             .trim()
             .split(',')
             .filter_map(|v| v.parse().ok())
             .collect();
         let (sl, cl) = (uniforms(&gl, scene, SCENE), uniforms(&gl, compose, COMPOSE));
+        let bl = uniforms(&gl, bloom_p, BLOOM);
+        let queries = unsafe { [gl.create_query().ok(), gl.create_query().ok()] };
         Ok(Gfx {
             gl,
             scene,
             compose,
+            bloom_p,
             vao,
             fbo,
+            fbo_b,
             atlas: None,
             cells: None,
+            bloom: None,
             over: None,
             sl,
             cl,
+            bl,
+            queries,
+            pending: [false; 2],
+            qi: 0,
+            gpu: (0.0, 0),
             cols: 0,
             rows: 0,
             sc: 1,
@@ -701,9 +742,14 @@ impl Gfx {
     pub fn alloc(&mut self, cols: i32, rows: i32, sc: i32) {
         let gl = &self.gl;
         unsafe {
-            for t in [self.atlas.take(), self.cells.take(), self.over.take()]
-                .into_iter()
-                .flatten()
+            for t in [
+                self.atlas.take(),
+                self.cells.take(),
+                self.over.take(),
+                self.bloom.take(),
+            ]
+            .into_iter()
+            .flatten()
             {
                 gl.delete_texture(t);
             }
@@ -729,6 +775,15 @@ impl Gfx {
             None,
             (glow::LINEAR_MIPMAP_LINEAR, glow::LINEAR),
         ));
+        self.bloom = Some(self.tex(
+            glow::RGBA16F,
+            cols,
+            rows,
+            glow::RGBA,
+            glow::FLOAT,
+            None,
+            (glow::LINEAR, glow::LINEAR),
+        ));
         let zero = vec![0u8; (cols * rows * 4) as usize];
         self.over = Some(self.tex(
             glow::RGBA8,
@@ -751,12 +806,57 @@ impl Gfx {
             if gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE {
                 eprintln!("ascii-orbit: cell framebuffer incomplete");
             }
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbo_b));
+            gl.framebuffer_texture_2d(
+                glow::FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::TEXTURE_2D,
+                self.bloom,
+                0,
+            );
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         }
         (self.cols, self.rows, self.sc) = (cols, rows, sc);
     }
 
+    /// Mean GPU ms per frame since the last call (0 if the driver has no timer queries).
+    pub fn take_gpu_ms(&mut self) -> f32 {
+        let (sum, n) = std::mem::take(&mut self.gpu);
+        if n == 0 { 0.0 } else { sum / n as f32 }
+    }
+
+    fn time_begin(&mut self) {
+        let Some(q) = self.queries[self.qi] else {
+            return;
+        };
+        let gl = &self.gl;
+        unsafe {
+            if self.pending[self.qi]
+                && gl.get_query_parameter_u32(q, glow::QUERY_RESULT_AVAILABLE) != 0
+            {
+                let ns = gl.get_query_parameter_u64(q, glow::QUERY_RESULT);
+                self.gpu.0 += ns as f32 / 1e6;
+                self.gpu.1 += 1;
+            }
+            gl.begin_query(glow::TIME_ELAPSED, q);
+        }
+    }
+
+    fn time_end(&mut self) {
+        if self.queries[self.qi].is_some() {
+            unsafe { self.gl.end_query(glow::TIME_ELAPSED) };
+            self.pending[self.qi] = true;
+            self.qi ^= 1;
+        }
+    }
+
     pub fn render(&mut self, f: &Frame, overlay: &[u8], vw: i32, vh: i32) {
+        self.time_begin();
+        self.draw(f, overlay, vw, vh);
+        self.time_end();
+    }
+
+    fn draw(&mut self, f: &Frame, overlay: &[u8], vw: i32, vh: i32) {
         let (cols, rows, sc) = (self.cols, self.rows, self.sc);
         let l = &f.life;
         let mut ramp = [0i32; 32];
@@ -774,6 +874,7 @@ impl Gfx {
         let gl = &self.gl;
         let at = |n: &str| self.sl.get(n);
         let cat = |n: &str| self.cl.get(n);
+        let bat = |n: &str| self.bl.get(n);
         let f1 = |n: &str, v: f32| unsafe { gl.uniform_1_f32(at(n), v) };
         let v3 = |n: &str, v: &[f32]| unsafe { gl.uniform_3_f32_slice(at(n), v) };
         let c = &f.cam;
@@ -872,6 +973,13 @@ impl Gfx {
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
             gl.bind_texture(glow::TEXTURE_2D, self.cells);
             gl.generate_mipmap(glow::TEXTURE_2D);
+            // ---- bloom, once per cell
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbo_b));
+            gl.use_program(Some(self.bloom_p));
+            gl.uniform_1_i32(bat("uCells"), 0);
+            gl.uniform_2_f32(bat("uGridF"), cols as f32, rows as f32);
+            gl.uniform_1_f32(bat("uBloom2"), if f.bloom2 { 1.0 } else { 0.0 });
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
             // ---- pass 2: glyphs + bloom -> screen
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
             gl.viewport(0, 0, vw, vh);
@@ -882,12 +990,14 @@ impl Gfx {
             gl.active_texture(glow::TEXTURE1);
             gl.bind_texture(glow::TEXTURE_2D, self.atlas);
             gl.uniform_1_i32(cat("uAtlas"), 1);
+            gl.active_texture(glow::TEXTURE2);
+            gl.bind_texture(glow::TEXTURE_2D, self.bloom);
+            gl.uniform_1_i32(cat("uBloomT"), 2);
             gl.uniform_2_f32(cat("uRes"), vw as f32, vh as f32);
             gl.uniform_2_i32(cat("uCellPx"), CELL.0 * sc, CELL.1 * sc);
             gl.uniform_2_i32(cat("uGrid"), cols, rows);
             gl.uniform_1_f32(cat("uGain"), f.gain);
             gl.uniform_1_f32(cat("uBloom"), f.bloom);
-            gl.uniform_1_f32(cat("uBloom2"), if f.bloom2 { 1.0 } else { 0.0 });
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
             gl.active_texture(glow::TEXTURE0);
         }

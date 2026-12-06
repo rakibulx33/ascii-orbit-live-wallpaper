@@ -845,10 +845,14 @@ impl Scene {
                     config::Labels::Off => false,
                     config::Labels::Always => true,
                     // the wide shot names the big worlds; moons only when looked at
+                    // the main worlds are always named; moons when looked at or near
                     config::Labels::Auto => {
-                        (all && !matches!(b, Body::Moon(_)))
+                        !matches!(b, Body::Moon(_))
                             || hovered == Some(b)
                             || focus == Some(b)
+                            || (!all
+                                && c.project(w.pos(b))
+                                    .is_some_and(|(_, _, z)| c.px(cam::MOON_R, z) > g.ph * 0.03))
                     }
                 };
                 let p = w.pos(b);
@@ -1035,6 +1039,9 @@ fn run(o: Opts) -> Result<(), String> {
     let mut last_motion = start - Duration::from_secs(99);
     let mut last_raw: Option<(i32, i32)> = None;
     let mut user_at = start - Duration::from_secs(99);
+    let mut mouse_at = start;
+    let mut fds: Vec<libc::pollfd> = Vec::with_capacity(8);
+    let mut ptr_at = start;
     let mut desk_at = start;
     let mut txt_at = start;
     let mut fs_check_at = start;
@@ -1100,7 +1107,7 @@ fn run(o: Opts) -> Result<(), String> {
         if fps > 0.0 {
             deadline = deadline.min(next_frame);
         }
-        let mut fds: Vec<libc::pollfd> = Vec::with_capacity(8);
+        fds.clear();
         for fd in [plat.fd()]
             .into_iter()
             .chain(broker.fds())
@@ -1134,6 +1141,7 @@ fn run(o: Opts) -> Result<(), String> {
             let (moved, pressed, wheel) = mice.read();
             if moved {
                 last_motion = now;
+                mouse_at = now;
             }
             // wheel zoom only while the pointer is over bare desktop (never steal app scrolls)
             if wheel != 0 && broker.live && broker.desk {
@@ -1192,7 +1200,14 @@ fn run(o: Opts) -> Result<(), String> {
         // ---- frame
         let dt = now.duration_since(last_frame).as_secs_f32().min(0.1);
         last_frame = now;
-        if broker.live {
+        // ask the shell for the pointer only while it can have moved: with evdev mice we
+        // know when it does (plus a 1 s backstop); otherwise every frame
+        if broker.live
+            && (!mice.live()
+                || now.duration_since(mouse_at) < Duration::from_millis(600)
+                || now >= ptr_at)
+        {
+            ptr_at = now + Duration::from_secs(1);
             broker.poll_pointer();
         }
         let root_ptr = if broker.live {
@@ -1287,6 +1302,7 @@ fn run(o: Opts) -> Result<(), String> {
                 per(cost[0], span),
                 per(cost[1], frames as f32),
                 per(cost[2], frames as f32),
+                (gx.take_gpu_ms() * 100.0).round() / 100.0,
             ];
             let hitch = (hitches, max_gap, max_swap);
             write_stats(&s, &broker, &mice, frames as f32 / span, fps, ms, hitch);
@@ -1324,13 +1340,14 @@ fn write_stats(
     m: &input::Mice,
     fps: f32,
     target: f32,
-    ms: [f32; 3],
+    ms: [f32; 4],
     hitch: (u32, Duration, Duration),
 ) {
     let j = serde_json::json!({
         "ms_sample_per_s": ms[0],
         "ms_sim_per_frame": ms[1],
         "ms_gl_per_frame": ms[2],
+        "ms_gpu_per_frame": ms[3],
         "hitches": hitch.0,
         "max_gap_ms": (hitch.1.as_secs_f32() * 1e4).round() / 10.0,
         "max_swap_ms": (hitch.2.as_secs_f32() * 1e4).round() / 10.0,
