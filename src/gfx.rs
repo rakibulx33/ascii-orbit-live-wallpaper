@@ -513,13 +513,15 @@ void main(){
   int og = int(ov.r*255.+0.5);
   int fl = int(ov.a*255.+0.5);
   if((fl & 1) != 0){ glyph = 0; rgb = vec3(0.); }          // HUD / tooltip background
-  if((fl & 2) != 0){ rgb *= 0.18; }                         // smoked glass behind panels
+  if((fl & 2) != 0){ rgb *= 0.18; }                         // smoked glass behind the map
+  if((fl & 4) != 0){ rgb *= 0.5; }                          // light glass behind status text
   if(og > 0 && uFade > 0.05){ glyph = og; rgb = uPal[int(ov.g*255.+0.5)]*ov.b*1.25*mix(1.0, 0.5, uDissolve); }
   ivec2 sc = cell - uSeedOrg;
   if(sc.y==0 && sc.x>=0 && sc.x<7 && uSeedAmt>0.01){ glyph=uSeed[sc.x]; rgb=vec3(0.62,0.86,1.0)*uSeedAmt*(0.75+0.25*sin(t*6.)); }
   ivec2 tc = cell - uTxtOrg;
   if(tc.x>=0 && tc.x<40 && tc.y>=0 && tc.y<5){
     int g = uTxt[tc.y*40+tc.x];
+    rgb *= mix(1.0, 0.5, sat(uTxtAmt/0.9));                  // light glass behind the war report
     if(g>0){
       vec3 cc = tc.y==0 ? vec3(0.45,0.80,1.0) : tc.y==3 ? uPal[1]*0.9 : tc.y==4 ? uPal[3]*0.8 : vec3(0.30,0.42,0.60);
       glyph=g; rgb = cc*uTxtAmt*(1.0+0.6*excite);
@@ -605,6 +607,8 @@ pub struct Frame {
     pub ring_col: [f32; 3],
     pub txt: [i32; 200],
     pub txt_org: (i32, i32),
+    /// opacity of the war report (it fades while it moves)
+    pub txt_amt: f32,
     pub seed_org: (i32, i32),
     pub gain: f32,
     pub bloom: f32,
@@ -1049,7 +1053,7 @@ impl Gfx {
             f1("uDissolve", l.dissolve);
             f1("uFade", l.fade);
             f1("uSeedAmt", l.seed);
-            f1("uTxtAmt", 0.9);
+            f1("uTxtAmt", f.txt_amt);
             f1("uFlare", l.flare);
             f1("uCorrupt", l.corrupt);
             f1("uAtmo", f.atmo);

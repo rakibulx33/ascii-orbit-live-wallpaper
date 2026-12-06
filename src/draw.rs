@@ -8,8 +8,10 @@ use crate::sim::*;
 pub const F_BLANK: u8 = 1;
 /// Flag bit 1: dim the scene under this cell (smoked glass behind panels).
 pub const F_DIM: u8 = 2;
+/// Flag bit 2: lightly dim the scene under this cell (glass behind status text).
+pub const F_GLASS: u8 = 4;
 /// Rows of the top-right system map.
-const MAP_H: i32 = 15;
+pub const MAP_H: i32 = 15;
 const RAMP: &[u8] = b" .:-=+*#%@";
 
 pub struct Canvas<'a> {
@@ -18,6 +20,8 @@ pub struct Canvas<'a> {
     pub rows: usize,
     pub cw: f32,
     pub ch: f32,
+    /// opacity of everything drawn next (panels fade while they move)
+    pub gain: f32,
 }
 
 impl Canvas<'_> {
@@ -33,19 +37,40 @@ impl Canvas<'_> {
         let i = (r as usize * self.cols + c as usize) * 4;
         self.buf[i] = ch - 32;
         self.buf[i + 1] = pal;
-        self.buf[i + 2] = (bright.clamp(0.0, 1.0) * 255.0) as u8;
+        self.buf[i + 2] = ((bright * self.gain).clamp(0.0, 1.0) * 255.0) as u8;
     }
     pub fn blank(&mut self, c: i32, r: i32) {
-        if c >= 0 && r >= 0 && (c as usize) < self.cols && (r as usize) < self.rows {
+        if self.gain > 0.5
+            && c >= 0
+            && r >= 0
+            && (c as usize) < self.cols
+            && (r as usize) < self.rows
+        {
             let i = (r as usize * self.cols + c as usize) * 4;
             self.buf[i] = 0;
             self.buf[i + 3] |= F_BLANK;
         }
     }
     pub fn dim(&mut self, c: i32, r: i32) {
-        if c >= 0 && r >= 0 && (c as usize) < self.cols && (r as usize) < self.rows {
+        if self.gain > 0.3
+            && c >= 0
+            && r >= 0
+            && (c as usize) < self.cols
+            && (r as usize) < self.rows
+        {
             let i = (r as usize * self.cols + c as usize) * 4;
             self.buf[i + 3] |= F_DIM;
+        }
+    }
+    pub fn glass(&mut self, c: i32, r: i32) {
+        if self.gain > 0.3
+            && c >= 0
+            && r >= 0
+            && (c as usize) < self.cols
+            && (r as usize) < self.rows
+        {
+            let i = (r as usize * self.cols + c as usize) * 4;
+            self.buf[i + 3] |= F_GLASS;
         }
     }
     pub fn put(&mut self, x: f32, y: f32, ch: u8, pal: u8, bright: f32) {
@@ -340,6 +365,7 @@ impl Battle {
             rows: v.rows,
             cw: v.cw,
             ch: v.ch,
+            gain: 1.0,
         };
         if self.phase == Phase::Assemble && self.tp < 6.0 {
             return;
@@ -571,50 +597,131 @@ impl Battle {
     fn deco(&self, cv: &mut Canvas, hud: bool) {
         let d = &self.deco;
         let v = &self.view;
-        // label boxes already placed (col, row, width): later labels step clear of them
-        let mut used: Vec<(i32, i32, i32)> = Vec::new();
-        let (ux, uy) = (
-            std::f32::consts::FRAC_1_SQRT_2,
-            -std::f32::consts::FRAC_1_SQRT_2,
-        );
+        // boxes (col, row, w, h in cells) that labels must stay clear of: the panels, then
+        // every label already placed
+        let mut used: Vec<(i32, i32, i32, i32)> = Vec::new();
+        for (k, p) in v.panels.iter().enumerate() {
+            if p.2 > 0.0 && v.panel_alpha[k] > 0.2 {
+                used.push((
+                    (p.0 / v.cw) as i32 - 1,
+                    (p.1 / v.ch) as i32 - 1,
+                    (p.2 / v.cw) as i32 + 2,
+                    (p.3 / v.ch) as i32 + 2,
+                ));
+            }
+        }
+        let panels = used.len();
+        let sq = std::f32::consts::FRAC_1_SQRT_2;
+        // (dx, dy) of the leader: up-right first, then the other three diagonals
+        const DIRS: [(f32, f32); 4] = [(1.0, -1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+        // per label: leader start, direction, length, box column/row, text width
+        struct Put {
+            x0: f32,
+            y0: f32,
+            dir: (f32, f32),
+            len: f32,
+            c: i32,
+            r: i32,
+        }
+        let mut puts: Vec<Option<Put>> = Vec::new();
         for l in &d.labels {
             let w = l.head.len().max(l.sub.len()) as i32 + 2;
-            let cell_at = |len: f32| {
-                let x = l.x + ux * (l.r + v.cw + len);
-                let y = l.y + uy * (l.r + v.ch * 0.5 + len);
-                ((x / v.cw).floor() as i32, (y / v.ch).floor() as i32)
-            };
-            let hits = |(c, r): (i32, i32), used: &[(i32, i32, i32)]| {
-                used.iter()
-                    .any(|&(c2, r2, w2)| c < c2 + w2 && c2 < c + w && (r - r2).abs() < 4)
-            };
-            // leader: from the limb up and out at 45 degrees, then a short shelf
-            let mut len = (v.ch * 2.6).max(l.r * 0.25);
-            for _ in 0..6 {
-                if !hits(cell_at(len), &used) {
-                    break;
+            // the monitor this world is on: the label must fit inside it
+            let mon = v
+                .mons
+                .iter()
+                .find(|m| l.x >= m.0 && l.x < m.0 + m.2 && l.y >= m.1 && l.y < m.1 + m.3)
+                .copied()
+                .unwrap_or((0.0, 0.0, v.w, v.h));
+            let (mc0, mr0) = ((mon.0 / v.cw) as i32 + 1, (mon.1 / v.ch) as i32 + 1);
+            let (mc1, mr1) = (
+                ((mon.0 + mon.2) / v.cw) as i32 - 1,
+                ((mon.1 + mon.3) / v.ch) as i32 - 1,
+            );
+            let base = (v.ch * 2.6).max(l.r * 0.25);
+            let mut chosen: Option<Put> = None;
+            'search: for step in 0..5 {
+                let len = base + v.ch * 3.0 * step as f32;
+                for dir in DIRS {
+                    let (ux, uy) = (dir.0 * sq, dir.1 * sq);
+                    let (x0, y0) = (l.x + ux * (l.r + v.cw), l.y + uy * (l.r + v.ch * 0.5));
+                    let (x1, y1) = (x0 + ux * len, y0 + uy * len);
+                    let (c, r) = ((x1 / v.cw).floor() as i32, (y1 / v.ch).floor() as i32);
+                    // the box: shelf + two text rows, to the right or left of the leader end
+                    let (bc, br) = (if dir.0 > 0.0 { c } else { c - w }, r - 1);
+                    let fits = bc >= mc0 && bc + w <= mc1 && br >= mr0 && br + 3 <= mr1;
+                    let clear = !used
+                        .iter()
+                        .any(|b| bc < b.0 + b.2 && b.0 < bc + w && br < b.1 + b.3 && b.1 < br + 3);
+                    if fits && clear {
+                        chosen = Some(Put {
+                            x0,
+                            y0,
+                            dir,
+                            len,
+                            c,
+                            r,
+                        });
+                        break 'search;
+                    }
                 }
-                len += v.ch * 3.0;
             }
-            let (x0, y0) = (l.x + ux * (l.r + v.cw), l.y + uy * (l.r + v.ch * 0.5));
-            let steps = (len / v.ch) as i32;
-            for k in 0..steps {
+            // nothing fits: the preferred direction, nudged inside the monitor
+            let put = chosen.unwrap_or_else(|| {
+                let (ux, uy) = (sq, -sq);
+                let (x0, y0) = (l.x + ux * (l.r + v.cw), l.y + uy * (l.r + v.ch * 0.5));
+                let (x1, y1) = (x0 + ux * base, y0 + uy * base);
+                let c = ((x1 / v.cw).floor() as i32).clamp(mc0, (mc1 - w).max(mc0));
+                let r = ((y1 / v.ch).floor() as i32).clamp(mr0 + 1, (mr1 - 2).max(mr0 + 1));
+                Put {
+                    x0,
+                    y0,
+                    dir: (1.0, -1.0),
+                    len: base,
+                    c,
+                    r,
+                }
+            });
+            let bc = if put.dir.0 > 0.0 { put.c } else { put.c - w };
+            used.push((bc, put.r - 1, w, 3));
+            // leader, then the shelf under the text
+            let (ux, uy) = (put.dir.0 * sq, put.dir.1 * sq);
+            let glyph = if put.dir.0 * put.dir.1 < 0.0 {
+                b'/'
+            } else {
+                b'\\'
+            };
+            for k in 0..(put.len / v.ch) as i32 {
                 let f = k as f32 * v.ch;
-                cv.put(x0 + ux * f * 1.0, y0 + uy * f, b'/', P_HUD_DIM, 0.42);
+                cv.put(put.x0 + ux * f, put.y0 + uy * f, glyph, P_HUD_DIM, 0.42);
             }
-            let (x1, y1) = (x0 + ux * len, y0 + uy * len);
-            let c = (x1 / v.cw).floor() as i32;
-            let r = (y1 / v.ch).floor() as i32;
-            used.push((c, r, w));
             for i in 0..w - 1 {
-                cv.cell(c + i, r + 1, b'-', P_HUD_DIM, 0.35);
+                cv.cell(
+                    bc + i + if put.dir.0 > 0.0 { 0 } else { 1 },
+                    put.r + 1,
+                    b'-',
+                    P_HUD_DIM,
+                    0.35,
+                );
             }
+            puts.push(Some(put));
         }
         // text after every leader, so no leader line ever cuts through a label
-        for (l, &(c, r, _)) in d.labels.iter().zip(&used) {
-            cv.text(c + 1, r - 1, &l.head, l.pal, 0.95, true);
-            cv.text(c + 1, r, &l.sub, P_HUD_DIM, 0.75, true);
+        for (l, p) in d.labels.iter().zip(&puts) {
+            let Some(p) = p else { continue };
+            for (row, txt, pal, b) in [
+                (p.r - 1, &l.head, l.pal, 0.95),
+                (p.r, &l.sub, P_HUD_DIM, 0.75),
+            ] {
+                let start = if p.dir.0 > 0.0 {
+                    p.c + 1
+                } else {
+                    p.c - 1 - txt.len() as i32
+                };
+                cv.text(start, row, txt, pal, b, true);
+            }
         }
+        let _ = panels;
         if let Some((txt, a)) = &d.title
             && *a > 0.02
         {
@@ -639,9 +746,13 @@ impl Battle {
         use std::f32::consts::{PI, TAU};
         let d = &self.deco;
         let v = &self.view;
-        let c0 = (v.map.0 / v.cw) as i32;
-        let r0 = (v.map.1 / v.ch) as i32;
-        let w = ((v.hud.2 / v.cw) as i32).clamp(30, 44);
+        let c0 = (v.panels[0].0 / v.cw).round() as i32;
+        let r0 = (v.panels[0].1 / v.ch).round() as i32;
+        let w = ((v.panels[0].2 / v.cw).round() as i32).clamp(24, 60);
+        if v.panels[0].2 <= 0.0 || v.panel_alpha[0] < 0.02 {
+            return;
+        }
+        cv.gain = v.panel_alpha[0];
         let dim = 0.4;
         // smoked glass: the scene shows through the panel, dimmed, so the map reads
         for r in 0..MAP_H {
@@ -752,6 +863,7 @@ impl Battle {
             cv.cell(lc, r, *g, *pal, 1.0);
             cv.text(lc + 2, r, txt, P_HUD_DIM, 0.7, false);
         }
+        cv.gain = 1.0;
     }
 
     /// Status: a few quiet lines like a ship console; full telemetry while hovered.
@@ -765,13 +877,15 @@ impl Battle {
         } else {
             self.console(cv);
         }
+        cv.gain = 1.0;
     }
 
     fn console(&self, cv: &mut Canvas) {
         let v = &self.view;
-        let c = (v.hud.0 / v.cw) as i32;
-        let r = (v.hud.1 / v.ch) as i32;
-        let w = (v.hud.2 / v.cw) as usize;
+        let c = (v.hud.0 / v.cw).round() as i32;
+        let r = (v.hud.1 / v.ch).round() as i32;
+        let w = (v.hud.2 / v.cw).round() as usize;
+        cv.gain = v.panel_alpha[1];
         let head = if self.phase == Phase::War {
             let d = self.t - self.war.t0;
             format!(
@@ -825,6 +939,9 @@ impl Battle {
             (last, P_HUD_DIM, 0.45),
         ];
         for (i, (t, pal, b)) in lines.iter().enumerate() {
+            for k in 0..w as i32 {
+                cv.glass(c + k, r + i as i32);
+            }
             cv.text(c, r + i as i32, &trim(t, w), *pal, *b, false);
         }
     }
@@ -832,13 +949,21 @@ impl Battle {
     fn hud_full(&self, cv: &mut Canvas) {
         let v = &self.view;
         let s = &self.snap;
-        let c = (v.hud.0 / v.cw) as i32;
-        let mut r = (v.hud.1 / v.ch) as i32;
-        let w = (v.hud.2 / v.cw) as usize;
+        let c = (v.hud.0 / v.cw).round() as i32;
+        let mut r = (v.hud.1 / v.ch).round() as i32;
+        let w = (v.hud.2 / v.cw).round() as usize;
+        // never past the bottom of the panel's slot (small monitors cut the list short)
+        let r_end = ((v.hud.1 + v.hud.3) / v.ch).round() as i32;
+        cv.gain = v.panel_alpha[1];
         let mut line = |cv: &mut Canvas, txt: &str, pal: u8, b: f32| {
             // transparent: the scene stays visible behind the status text
-            let t: String = txt.chars().take(w).collect();
-            cv.text(c, r, &t, pal, b, false);
+            if r < r_end {
+                let t: String = txt.chars().take(w).collect();
+                for k in 0..w as i32 {
+                    cv.glass(c + k, r);
+                }
+                cv.text(c, r, &t, pal, b, false);
+            }
             r += 1;
         };
         let gb = |x: u64| bytes(x);

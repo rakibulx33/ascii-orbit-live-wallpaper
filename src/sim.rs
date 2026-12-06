@@ -375,6 +375,11 @@ pub struct View {
     pub moon_at: Vec<(f32, f32, f32, f32)>,
     /// top-left corner of the system map (px)
     pub map: (f32, f32),
+    /// placed panels (map, console, war report): x, y, w, h px and opacity
+    pub panels: [(f32, f32, f32, f32); 3],
+    pub panel_alpha: [f32; 3],
+    /// monitor rectangles (canvas px): labels and panels stay inside one
+    pub mons: Vec<(f32, f32, f32, f32)>,
 }
 
 impl View {
@@ -416,6 +421,9 @@ impl View {
             gate: (0.0, 0.0, 0.0),
             moon_at: Vec::new(),
             map: (24.0, 24.0),
+            panels: [(0.0, 0.0, 0.0, 0.0); 3],
+            panel_alpha: [1.0; 3],
+            mons: Vec::new(),
         }
     }
     /// Where core sector `k` sits on the star's limb (screen px). The shader, hover and
@@ -816,7 +824,7 @@ impl Battle {
             } else if arriving {
                 // appears as a small planet just inside the visible edge of deep space
                 let v = &self.view;
-                x = (x + (v.c.0 - x) * 0.18).clamp(50.0, (v.hud.0 - 60.0).max(120.0));
+                x = (x + (v.c.0 - x) * 0.18).clamp(50.0, (v.w - 60.0).max(120.0));
                 y = (y + (v.c.1 - y) * 0.18).clamp(40.0, v.h - 60.0);
             }
             let wanted = self.brain.wanted(&h.name);
@@ -1575,7 +1583,7 @@ impl Battle {
                 goal_v = (lvx, lvy); // fly in formation: match the leader's velocity
             }
             // never under the HUD or off the canvas
-            goal.0 = goal.0.clamp(60.0, (v.hud.0 - 40.0).max(120.0));
+            goal.0 = goal.0.clamp(60.0, (v.w - 60.0).max(120.0));
             goal.1 = goal.1.clamp(40.0, v.h - 60.0);
             let top = vmax(s.h.kind) * sc;
             if s.scout > 0.0 {

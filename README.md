@@ -63,7 +63,7 @@ The worlds sit close together, and the most frequent shot is an **overview** wit
 
 The director holds the camera by default (`camera = director`): clicking a world asks it to cut to that world's shot, and scrolling zooms. Set `camera = both` to steer yourself (the director takes back over 20 s after you stop) or `camera = manual` to keep it. `camera_speed` (0.25 – 3) sets how fast the director glides and cuts; `speed` sets the pace of everything. Steering needs the helper extension, which tells the wallpaper whether the pointer is over the desktop or over an app.
 
-The top-left corner (next to the desktop icons) holds a **system map**: a top-down view of the real system with orbits, the belt, every world, every ship as a dot in its kind's colour, and the camera with its field of view, captioned with what the director is filming. The status console sits top-right; both are transparent.
+The **system map** (a top-down view of the real system: orbits, the belt, every world, every ship as a dot in its kind's colour, the camera with its field of view, and what the director is filming), the **status console** and the **war report** are floating panels. Each one stands in a corner of whichever monitor has the emptiest one, so they stay off the worlds, ships and labels. When the action moves under a panel for a moment longer than it takes to glance, the panel fades out and back in at a better corner; it never hops around. They keep clear of the desktop icons and stay inside one monitor. World labels flip their leader line the other way before they would cross a monitor edge. On a small screen (under about 900 px high) the status shows its short form until you rest the pointer on it.
 
 **Hover** over any ship, defender, moon, the star (a CPU core sector) or the planet (memory) to see what it really is:
 
@@ -159,6 +159,7 @@ tools/stress.sh all                          # harmless named threats: cpu, mem,
 ascii-orbit --snap out.png --replay tests/fixtures/war.jsonl --until war+20 --ptr 276,712
 ascii-orbit --snap out.png --shot ringplane                  # any director shot
 ascii-orbit --snap out.png --cam 0.8,0.4,9 --focus star      # yaw,pitch (rad), distance
+ascii-orbit --snap out.png --layout 1920x1080,2560x1440+1920+0*   # render for any monitor setup
 ```
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [CONTRIBUTING.md](CONTRIBUTING.md).

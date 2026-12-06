@@ -13,6 +13,7 @@ mod draw;
 mod feed;
 mod gfx;
 mod input;
+mod panels;
 mod platform;
 mod sim;
 
@@ -45,6 +46,7 @@ dev / screenshots:
   --snap out.png [--replay f.jsonl] [--until war+30|calm|120] [--seed N] [--ptr X,Y] [--t S]
          [--shot tour|ringplane|battle|topdown|starclose|gatewatch|moonfly|pullback]
          [--cam YAW,PITCH,DIST [--focus planet|star|gate|moon]]
+         [--layout 1920x1080*,2560x1440+1920+120]   pretend to have these monitors
   record f.jsonl [SECS]        sample live data headless (for --replay, bug reports)
 ";
 
@@ -86,6 +88,8 @@ struct Opts {
     shot: Option<String>,
     cam: Option<(f32, f32, f32)>,
     focus: Option<String>,
+    /// snapshot monitor setup, e.g. `1920x1080,2560x1440` (see Layout::parse)
+    layout: Option<String>,
 }
 
 fn parse_opts(a: &[String]) -> Result<Opts, String> {
@@ -101,6 +105,7 @@ fn parse_opts(a: &[String]) -> Result<Opts, String> {
             "--t" => o.t = Some(v()?.parse().map_err(|_| "--t SECONDS")?),
             "--shot" => o.shot = Some(v()?),
             "--focus" => o.focus = Some(v()?),
+            "--layout" => o.layout = Some(v()?),
             "--cam" => {
                 let s = v()?;
                 let p: Vec<f32> = s.split(',').filter_map(|x| x.parse().ok()).collect();
@@ -459,16 +464,19 @@ fn cmd_uninstall(yes: bool) -> Result<(), String> {
 struct Geo {
     w: f32,
     h: f32,
+    /// centre of the picture: the primary monitor's work area, minus the desktop-icon column
     c0: (f32, f32),
-    /// primary monitor height (px): sets the camera's focal length
+    /// the height the camera fits the picture to: the primary monitor's, or less for a
+    /// narrow (portrait) one, so every world fits sideways too
     ph: f32,
     sc: i32,
     cols: i32,
     rows: i32,
-    hud: (f32, f32, f32, f32),
-    /// system map, top-left of the left-most monitor, clear of the desktop icons
-    map: (f32, f32),
-    txt_org: (i32, i32),
+    /// work areas and the primary, canvas px: where panels may stand
+    works: Vec<panels::R>,
+    primary: usize,
+    /// monitor rectangles, canvas px
+    mons: Vec<panels::R>,
 }
 
 fn geometry(l: &platform::Layout) -> Geo {
@@ -476,43 +484,23 @@ fn geometry(l: &platform::Layout) -> Geo {
     let pm = l.mons[l.primary];
     let sc = if pm.h >= 2000 { 2 } else { 1 };
     let (cw, ch) = (gfx::CELL.0 * sc, gfx::CELL.1 * sc);
-    // HUD + caption live on the right-most monitor
-    let ri = (0..l.works.len())
-        .max_by_key(|&i| l.works[i].x)
-        .unwrap_or(0);
-    let rw = l.works[ri];
-    let hud_w = 40.0 * cw as f32;
-    let hud = (
-        rw.x as f32 + rw.w as f32 - hud_w - 20.0,
-        rw.y as f32 + 24.0,
-        hud_w,
-        rw.h as f32 - 48.0,
-    );
-    // planet: primary work area, clear of the desktop-icon column (left) and the HUD (right)
-    let left = p.w as f32 * 0.07;
-    let right = if ri == l.primary { hud_w + 30.0 } else { 0.0 };
-    let c0 = (
-        p.x as f32 + left + (p.w as f32 - left - right) * 0.5,
-        p.y as f32 + p.h as f32 * 0.5,
-    );
-    let w = l.canvas.w as f32;
-    let h = l.canvas.h as f32;
+    let r = |q: &platform::Rect| (q.x as f32, q.y as f32, q.w as f32, q.h as f32);
+    // the left 8% of the primary monitor belongs to the desktop icons
+    let left = p.w as f32 * 0.08;
     Geo {
-        w,
-        h,
-        c0,
-        ph: pm.h as f32,
+        w: l.canvas.w as f32,
+        h: l.canvas.h as f32,
+        c0: (
+            p.x as f32 + left + (p.w as f32 - left) * 0.5,
+            p.y as f32 + p.h as f32 * 0.5,
+        ),
+        ph: (p.h as f32).min(p.w as f32 * 9.0 / 16.0),
         sc,
         cols: l.canvas.w / cw,
         rows: l.canvas.h / ch,
-        hud,
-        map: {
-            let lw = l.works[(0..l.works.len())
-                .min_by_key(|&i| l.works[i].x)
-                .unwrap_or(0)];
-            (lw.x as f32 + lw.w as f32 * 0.07 + 10.0, lw.y as f32 + 24.0)
-        },
-        txt_org: ((rw.x + 60) / cw, (rw.y + rw.h - 6 * ch - 10) / ch),
+        works: l.works.iter().map(r).collect(),
+        primary: l.primary,
+        mons: l.mons.iter().map(r).collect(),
     }
 }
 
@@ -612,6 +600,11 @@ struct Scene {
     cam: cam::Cam,
     comets: Vec<Comet>,
     last_procs: u32,
+    /// where the map, console and war report stand (rect px, opacity)
+    placer: panels::Placer,
+    placed: [(panels::R, f32); 3],
+    /// the full status is shown all the time (configured, and it fits this screen)
+    console_pinned: bool,
 }
 
 impl Scene {
@@ -641,6 +634,9 @@ impl Scene {
             cam,
             comets: Vec::new(),
             last_procs: 0,
+            placer: panels::Placer::new(),
+            placed: [((0.0, 0.0, 0.0, 0.0), 0.0); 3],
+            console_pinned: false,
         }
     }
 
@@ -711,6 +707,114 @@ impl Scene {
         self.comets.retain(|c| t - c.born < COMET_LIFE);
     }
 
+    /// Decide where the map, console and war report stand this frame: the emptiest corner
+    /// of any monitor, away from the worlds, ships, labels and the title card.
+    fn place(
+        &mut self,
+        dt: f32,
+        g: &Geo,
+        s: &sim::Battle,
+        cfg: &config::Config,
+        ptr: Option<(f32, f32)>,
+    ) {
+        use panels::{Obstacle, Shape};
+        let (cw, ch) = ((gfx::CELL.0 * g.sc) as f32, (gfx::CELL.1 * g.sc) as f32);
+        let (c, w) = (&self.cam, &self.world);
+        // sizes: the console grows to the full status while hovered or when configured
+        let old = self.placed[1].0;
+        let hovered = ptr.is_some_and(|p| {
+            old.2 > 0.0
+                && p.0 >= old.0 - 20.0
+                && p.0 <= old.0 + old.2
+                && p.1 >= old.1
+                && p.1 <= old.1 + old.3
+        });
+        let pw = g.works[g.primary];
+        let max_rows = ((pw.3 - 4.0 * cw) / ch).floor().max(8.0);
+        // the full status is a tall column: on a small screen it would bury the picture, so
+        // it shows the short console there until the pointer rests on it
+        let tall = 34.0f32.min(max_rows) * ch;
+        self.console_pinned = cfg.console_full && tall <= pw.3 * 0.68;
+        let full = self.console_pinned || hovered;
+        let rows = if full { 34.0f32.min(max_rows) } else { 6.0 };
+        let has_report = s.caption().iter().any(|l| !l.is_empty());
+        let specs = [
+            panels::Spec {
+                size: (40.0 * cw, draw::MAP_H as f32 * ch),
+                active: cfg.hud,
+            },
+            panels::Spec {
+                size: (40.0 * cw, rows * ch),
+                active: cfg.hud,
+            },
+            panels::Spec {
+                size: (40.0 * cw, 5.0 * ch),
+                active: has_report,
+            },
+        ];
+        // what the panels must stay off
+        let mut obs: Vec<Obstacle> = Vec::new();
+        let focus = match self.rig.mode {
+            cam::Mode::Manual => self.rig.focus,
+            cam::Mode::Director => self.rig.focus_body(),
+        };
+        for b in w.bodies() {
+            let Some((x, y, z)) = c.project(w.pos(b)) else {
+                continue;
+            };
+            let r = c.px(cam::World::radius(b), z);
+            // the planet's rings reach 2.6 radii; every world also carries a name tag
+            let reach = if b == cam::Body::Planet {
+                r * 2.4
+            } else {
+                r * 1.15
+            };
+            let wt = if b == focus { 1.6 } else { 1.0 };
+            obs.push(Obstacle {
+                shape: Shape::Circle {
+                    x,
+                    y,
+                    r: reach + cw,
+                },
+                wt,
+            });
+            obs.push(Obstacle {
+                shape: Shape::Rect((x + r * 0.5, y - r * 0.9 - 5.0 * ch, 24.0 * cw, 6.0 * ch)),
+                wt: 0.5,
+            });
+        }
+        for sh in s.ships.iter().filter(|x| x.live()).take(24) {
+            obs.push(Obstacle {
+                shape: Shape::Circle {
+                    x: sh.x,
+                    y: sh.y,
+                    r: cw * 3.0,
+                },
+                wt: 0.3,
+            });
+        }
+        if self.rig.since_cut < 5.0 && cfg.shot_titles {
+            let (tx, ty) = self.title_at(g);
+            obs.push(Obstacle {
+                shape: Shape::Rect((tx - 18.0 * cw, ty - ch, 36.0 * cw, 3.0 * ch)),
+                wt: 0.8,
+            });
+        }
+        let area = panels::Area {
+            works: g.works.clone(),
+            primary: g.primary,
+            margin: cw * 2.4,
+        };
+        self.placed = self.placer.update(dt, &area, &specs, &obs);
+    }
+
+    /// Where the shot title card stands: low in the middle of the primary monitor.
+    fn title_at(&self, g: &Geo) -> (f32, f32) {
+        let p = g.works[g.primary];
+        let ch = (gfx::CELL.1 * g.sc) as f32;
+        (g.c0.0, (g.c0.1 + g.ph * 0.38).min(p.1 + p.3 - 4.0 * ch))
+    }
+
     /// The sim's screen-space view of the planet (the battlefield) and the other worlds.
     fn view(&self, g: &Geo, scale: f32) -> sim::View {
         let (c, w) = (&self.cam, &self.world);
@@ -726,8 +830,14 @@ impl Scene {
         v.e2 = c.to_cam(cam::cross(w.axis, e1));
         v.cols = g.cols as usize;
         v.rows = g.rows as usize;
-        v.hud = g.hud;
-        v.map = g.map;
+        // panels: where the placer put the map, console and war report
+        for (i, (rect, alpha)) in self.placed.iter().enumerate() {
+            v.panels[i] = *rect;
+            v.panel_alpha[i] = *alpha;
+        }
+        v.hud = self.placed[1].0;
+        v.map = (self.placed[0].0.0, self.placed[0].0.1);
+        v.mons = g.mons.clone();
         v.spin = self.spin_ang;
         let body = |p: cam::V3, rad: f32| match c.project(p) {
             Some((x, y, z)) => (x, y, c.px(rad, z)),
@@ -818,7 +928,11 @@ impl Scene {
             planet: tint(cfg.planet.map(|c| hue_shift(c, hue)), self.stress),
             ring_col: hue_shift(cfg.ring, hue),
             txt: self.txt,
-            txt_org: g.txt_org,
+            txt_org: (
+                (self.placed[2].0.0 / (gfx::CELL.0 * g.sc) as f32).round() as i32,
+                (self.placed[2].0.1 / (gfx::CELL.1 * g.sc) as f32).round() as i32,
+            ),
+            txt_amt: 0.9 * self.placed[2].1,
             seed_org: (
                 (v.c.0 as i32) / (gfx::CELL.0 * g.sc) - 3,
                 (v.c.1 as i32) / (gfx::CELL.1 * g.sc),
@@ -1026,7 +1140,7 @@ impl Scene {
         if cfg.shot_titles && self.rig.mode == cam::Mode::Director && since < 5.0 {
             let a = sim::smooth(0.0, 0.6, since) * (1.0 - sim::smooth(3.8, 5.0, since));
             d.title = Some((self.rig.shot.title().to_string(), a));
-            d.title_at = (g.c0.0, g.c0.1 + g.ph * 0.38);
+            d.title_at = self.title_at(g);
         }
         // ---- system map: top-down, star at the centre, 20 world units to the edge
         const MAP_R: f32 = 20.0;
@@ -1130,7 +1244,7 @@ fn run(o: Opts) -> Result<(), String> {
     }
 
     let mut cfg = config::load();
-    let mut plat = open_platform(false, cfg.primary_only)?;
+    let mut plat = open_platform(false, cfg.primary_only, None)?;
     let mut g = geometry(&plat.layout);
     let mut gx = gfx::Gfx::new(plat.gl())?;
     gx.alloc(g.cols, g.rows, g.sc);
@@ -1421,6 +1535,8 @@ fn run(o: Opts) -> Result<(), String> {
             procs: s.snap.nprocs,
         };
         sc.step(dt, raw, &g, &steer, s.moons.len());
+        sc.place(dt, &g, &s, &cfg, raw);
+        s.console_full = sc.console_pinned;
         s.set_view(sc.view(&g, s.life().scale));
         s.set_hover(if hover_ok { raw } else { None });
         s.deco = sc.deco(&s, &g, &cfg);
@@ -1469,8 +1585,12 @@ fn run(o: Opts) -> Result<(), String> {
 }
 
 /// Mesa first; if that fails (e.g. NVIDIA-only), re-exec once with any GPU vendor.
-fn open_platform(headless: bool, primary_only: bool) -> Result<platform::Platform, String> {
-    match platform::Platform::open(headless, primary_only) {
+fn open_platform(
+    headless: bool,
+    primary_only: bool,
+    fake: Option<platform::Layout>,
+) -> Result<platform::Platform, String> {
+    match platform::Platform::open(headless, primary_only, fake) {
         Ok(p) => Ok(p),
         Err(e) if std::env::var_os("ASCII_ORBIT_ANY_GPU").is_none() => {
             eprintln!("ascii-orbit: {e}; retrying with any GPU vendor");
@@ -1527,12 +1647,17 @@ fn write_stats(
 fn snap(o: Opts) -> Result<(), String> {
     let out = o.snap.clone().unwrap_or_default();
     let cfg = config::load();
-    let plat = open_platform(true, cfg.primary_only)?;
+    let fake = match &o.layout {
+        Some(l) => Some(platform::Layout::parse(l)?),
+        None => None,
+    };
+    let plat = open_platform(true, cfg.primary_only, fake)?;
     let g = geometry(&plat.layout);
     let mut gx = gfx::Gfx::new(plat.gl())?;
     gx.alloc(g.cols, g.rows, g.sc);
     let mut s = sim::Battle::new(o.seed.unwrap_or(3), brain::Brain::default());
     s.hulls = true;
+    (s.speed, s.console_full) = (cfg.speed, cfg.console_full);
     let snaps: Vec<feed::Snapshot> = match &o.replay {
         Some(p) => fs::read_to_string(p)
             .map_err(|e| format!("{p}: {e}"))?
@@ -1625,6 +1750,10 @@ fn snap(o: Opts) -> Result<(), String> {
         tick(&mut s, &mut fed);
     }
     let mut overlay = vec![0u8; (g.cols * g.rows * 4) as usize];
+    // let the panels find their corners and fade in (three seconds of placing, no sim)
+    for _ in 0..90 {
+        sc.place(1.0 / 30.0, &g, &s, &cfg, raw);
+    }
     for _ in 0..6 {
         let steer = Steer {
             user: None,
@@ -1633,6 +1762,8 @@ fn snap(o: Opts) -> Result<(), String> {
             procs: s.snap.nprocs,
         };
         sc.step(1.0 / 30.0, raw, &g, &steer, s.moons.len());
+        sc.place(1.0 / 30.0, &g, &s, &cfg, raw);
+        s.console_full = sc.console_pinned;
         s.set_view(sc.view(&g, s.life().scale));
         s.set_hover(raw);
         s.deco = sc.deco(&s, &g, &cfg);
@@ -1663,7 +1794,142 @@ fn snap(o: Opts) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::hue_shift;
+    use super::{Geo, Scene, geometry, hue_shift, mood};
+    use crate::{brain::Brain, cam, config, panels, platform::Layout, sim};
+
+    /// Monitor setups people really have, plus awkward ones.
+    const LAYOUTS: [&str; 9] = [
+        "1920x1080",
+        "1366x768",
+        "2560x1440",
+        "3840x2160",
+        "1080x1920",
+        "3440x1440",
+        "1920x1080,1920x1080",
+        "1920x1080,2560x1440+1920+120*",
+        "1920x1080,1920x1080,1920x1080",
+    ];
+
+    fn scene(l: &str, shot: cam::Shot) -> (Geo, Scene, sim::Battle) {
+        let g = geometry(&Layout::parse(l).unwrap());
+        let mut sc = Scene::new(&g, 5);
+        let mut s = sim::Battle::new(5, Brain::default());
+        s.hulls = true;
+        sc.world = cam::World::at(sc.orbit_t, 2);
+        sc.rig.play(shot, mood(s.phase));
+        sc.rig.settle(&sc.world, 1.0);
+        sc.cam = sc.rig.cam(g.c0, g.ph);
+        s.set_view(sc.view(&g, 1.0));
+        (g, sc, s)
+    }
+
+    /// Every layout: the overview frames every world inside the primary monitor, at any
+    /// moment of the orbits, and the panels end up inside the monitors and apart.
+    #[test]
+    fn every_layout_frames_every_world_and_keeps_panels_apart() {
+        let cfg = config::parse("console = full");
+        for l in LAYOUTS {
+            let (g, mut sc, mut s) = scene(l, cam::Shot::Overview);
+            let f = g.works[g.primary];
+            let m = 0.02 * f.2.min(f.3);
+            for k in 0..24 {
+                sc.orbit_t = k as f32 * 70.0;
+                sc.world = cam::World::at(sc.orbit_t, 2);
+                sc.rig.settle(&sc.world, 1.0);
+                sc.cam = sc.rig.cam(g.c0, g.ph);
+                for b in sc.world.bodies() {
+                    let (x, y, z) = sc
+                        .cam
+                        .project(sc.world.pos(b))
+                        .expect("in front of the camera");
+                    let r = sc.cam.px(cam::World::radius(b), z);
+                    assert!(
+                        x - r >= f.0 + m
+                            && x + r <= f.0 + f.2 - m
+                            && y - r >= f.1 + m
+                            && y + r <= f.1 + f.3 - m,
+                        "{l}: {b:?} at {x:.0},{y:.0} r{r:.0} leaves the frame {f:?} (t={})",
+                        sc.orbit_t
+                    );
+                }
+            }
+            // panels: place for a few simulated seconds
+            s.set_view(sc.view(&g, 1.0));
+            for _ in 0..300 {
+                sc.place(1.0 / 30.0, &g, &s, &cfg, None);
+            }
+            let rects: Vec<panels::R> = sc
+                .placed
+                .iter()
+                .map(|p| p.0)
+                .filter(|r| r.2 > 0.0)
+                .collect();
+            assert!(!rects.is_empty(), "{l}: no panels");
+            for (i, r) in rects.iter().enumerate() {
+                assert!(
+                    g.works.iter().any(|w| r.0 >= w.0
+                        && r.1 >= w.1
+                        && r.0 + r.2 <= w.0 + w.2
+                        && r.1 + r.3 <= w.1 + w.3),
+                    "{l}: panel {i} {r:?} is not inside a monitor"
+                );
+                for q in &rects[i + 1..] {
+                    let hit =
+                        r.0 < q.0 + q.2 && q.0 < r.0 + r.2 && r.1 < q.1 + q.3 && q.1 < r.1 + r.3;
+                    assert!(!hit, "{l}: panels overlap {r:?} {q:?}");
+                }
+            }
+        }
+    }
+
+    /// Every director shot keeps its subject on the primary monitor, on every layout.
+    #[test]
+    fn every_shot_keeps_its_subject_on_screen() {
+        for l in LAYOUTS {
+            for shot in cam::Shot::ALL {
+                let (g, sc, _) = scene(l, shot);
+                let f = g.works[g.primary];
+                let b = match shot {
+                    cam::Shot::StarClose => cam::Body::Star,
+                    cam::Shot::GateWatch => cam::Body::Gate,
+                    cam::Shot::MoonFly => cam::Body::Moon(0),
+                    cam::Shot::Overview | cam::Shot::PullBack => cam::Body::System,
+                    _ => cam::Body::Planet,
+                };
+                let (x, y, _) = sc.cam.project(sc.world.pos(b)).expect("subject in front");
+                assert!(
+                    x > f.0 && x < f.0 + f.2 && y > f.1 && y < f.1 + f.3,
+                    "{l} {shot:?}: subject {b:?} at {x:.0},{y:.0} is off the primary monitor {f:?}"
+                );
+            }
+        }
+    }
+
+    /// A 1080p screen whose bar and dock leave 977 px (the real desktop this was built on)
+    /// still gets the full status that `console = full` asks for.
+    #[test]
+    fn real_work_area_keeps_the_full_status() {
+        let cfg = config::parse("console = full");
+        let (mut g, mut sc, s) = scene("1920x1080,1920x1080", cam::Shot::Overview);
+        g.works[0] = (0.0, 32.0, 1920.0, 977.0);
+        sc.place(1.0 / 30.0, &g, &s, &cfg, None);
+        assert!(sc.console_pinned);
+    }
+
+    /// A small screen shows the short console even when the full one is configured.
+    #[test]
+    fn small_screens_use_the_short_console() {
+        let cfg = config::parse("console = full");
+        for (l, pinned) in [
+            ("1920x1080", true),
+            ("1366x768", false),
+            ("1080x1920", true),
+        ] {
+            let (g, mut sc, s) = scene(l, cam::Shot::Overview);
+            sc.place(1.0 / 30.0, &g, &s, &cfg, None);
+            assert_eq!(sc.console_pinned, pinned, "{l}");
+        }
+    }
 
     #[test]
     fn hue_shift_is_a_rotation() {

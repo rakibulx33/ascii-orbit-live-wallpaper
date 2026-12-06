@@ -40,6 +40,77 @@ pub struct Layout {
     pub primary: usize,
 }
 
+impl Layout {
+    /// A made-up monitor setup, for tests and `--snap --layout`: xrandr-style `WxH[+X+Y][*]`
+    /// per monitor, comma separated, e.g. `1920x1080*,2560x1440+1920+120`.
+    /// Without `+X+Y` a monitor sits right of the previous one, top-aligned. `*` marks the
+    /// primary (default: the first). The primary gets a 32 px top bar, like GNOME's.
+    pub fn parse(spec: &str) -> Result<Layout, String> {
+        let bad = || format!("layout `{spec}`: want WxH[+X+Y][*],... e.g. 1920x1080,1920x1080");
+        let mut mons: Vec<Rect> = Vec::new();
+        let mut primary = None;
+        for part in spec.split(',') {
+            let mut t = part.trim();
+            if t.is_empty() {
+                continue;
+            }
+            if let Some(star) = t.strip_suffix('*') {
+                primary = Some(mons.len());
+                t = star;
+            }
+            let mut it = t.split('+');
+            let (w, h) = it.next().and_then(|s| s.split_once('x')).ok_or_else(bad)?;
+            let (w, h): (i32, i32) = (w.parse().map_err(|_| bad())?, h.parse().map_err(|_| bad())?);
+            if !(320..=16384).contains(&w) || !(240..=16384).contains(&h) {
+                return Err(bad());
+            }
+            let x = match it.next() {
+                Some(a) => a.parse().map_err(|_| bad())?,
+                None => mons.last().map_or(0, |m| m.x + m.w),
+            };
+            let y = match it.next() {
+                Some(a) => a.parse().map_err(|_| bad())?,
+                None => 0,
+            };
+            mons.push(Rect { x, y, w, h });
+        }
+        if mons.is_empty() {
+            return Err(bad());
+        }
+        let primary = primary.unwrap_or(0);
+        let x0 = mons.iter().map(|m| m.x).min().unwrap_or(0);
+        let x1 = mons.iter().map(|m| m.x + m.w).max().unwrap_or(0);
+        let y1 = mons.iter().map(|m| m.y + m.h).max().unwrap_or(0);
+        let mons: Vec<Rect> = mons.iter().map(|m| Rect { x: m.x - x0, ..*m }).collect();
+        let works = mons
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                if i == primary {
+                    Rect {
+                        y: m.y + 32,
+                        h: m.h - 32,
+                        ..*m
+                    }
+                } else {
+                    *m
+                }
+            })
+            .collect();
+        Ok(Layout {
+            canvas: Rect {
+                x: 0,
+                y: 0,
+                w: x1 - x0,
+                h: y1,
+            },
+            mons,
+            works,
+            primary,
+        })
+    }
+}
+
 pub struct Platform {
     _x11: Library,
     _x11xcb: Library,
@@ -72,7 +143,11 @@ fn atom(c: &XCBConnection, name: &str) -> Atom {
 
 impl Platform {
     /// `headless`: no window, render into a pbuffer of the canvas size (for --snap).
-    pub fn open(headless: bool, primary_only: bool) -> Result<Platform, String> {
+    pub fn open(
+        headless: bool,
+        primary_only: bool,
+        fake: Option<Layout>,
+    ) -> Result<Platform, String> {
         // SAFETY: well-known libX11 entry points with their documented C signatures.
         let x11 = unsafe { Library::new("libX11.so.6") }.map_err(|e| format!("libX11: {e}"))?;
         let x11xcb =
@@ -109,7 +184,10 @@ impl Platform {
             fullscreen: atom(&conn, "_NET_WM_STATE_FULLSCREEN"),
             workarea: atom(&conn, "_NET_WORKAREA"),
         };
-        let layout = query_layout(&conn, root, &atoms, scr, primary_only);
+        let layout = match fake.filter(|_| headless) {
+            Some(l) => l,
+            None => query_layout(&conn, root, &atoms, scr, primary_only),
+        };
 
         // ---- EGL. Prefer Mesa: on hybrid laptops that keeps the wallpaper on the
         // integrated GPU and avoids loading (and waking) the discrete one.
@@ -516,5 +594,45 @@ fn query_layout(
             .collect(),
         works,
         primary,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_layouts() {
+        let l = Layout::parse("1920x1080,2560x1440+1920+120*").unwrap();
+        assert_eq!(l.primary, 1);
+        assert_eq!(
+            l.canvas,
+            Rect {
+                x: 0,
+                y: 0,
+                w: 4480,
+                h: 1560
+            }
+        );
+        assert_eq!(
+            l.mons[1],
+            Rect {
+                x: 1920,
+                y: 120,
+                w: 2560,
+                h: 1440
+            }
+        );
+        // the primary has a top bar, the other monitor does not
+        assert_eq!(l.works[1].h, 1440 - 32);
+        assert_eq!(l.works[0], l.mons[0]);
+        // offsets that start left of 0 shift the canvas
+        assert!(Layout::parse("100x100").is_err());
+        assert!(Layout::parse("nonsense").is_err());
+        let single = Layout::parse("1080x1920").unwrap();
+        assert_eq!(
+            (single.canvas.w, single.canvas.h, single.primary),
+            (1080, 1920, 0)
+        );
     }
 }

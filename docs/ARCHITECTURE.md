@@ -5,6 +5,7 @@ One Rust binary with two threads: a sampler thread reads `/proc` once per second
 ```
 main.rs   poll(X11 fd, D-Bus fds, mouse fds, timer)
  ├─ feed.rs     1 Hz   /proc -> Snapshot (pure parsers + hostility classifier), sampler thread
+ ├─ panels.rs   twice a second  corner slots on every monitor, scored by what they would cover (pure, tested)
  ├─ cam.rs      per frame  the solar system (world positions from time), pinhole camera,
  │                         springs, director shots, manual steering, picking
  ├─ broker.rs   async  extension: Pointer / State / OverDesktop, UPower OnBattery
@@ -43,6 +44,10 @@ main.rs   poll(X11 fd, D-Bus fds, mouse fds, timer)
    - **Pass 1** casts one ray per character cell from the camera and evaluates the scene into an RGBA16F texture (`rgb` + glyph id), then generates mipmaps. The worlds are analytic: ray–sphere for the star, planet and moons, ray–plane for the rings, the gate and the ecliptic (belt, orbit lines). The sky is a function of the ray direction only, so stars turn with the camera; each star and asteroid is drawn only by the cell its centre projects into, so it stays one glyph.
    - A small **bloom pass** blurs the cell field once per cell (two mip levels) into a cell-sized texture.
    - **Pass 2** draws each glyph 1:1 from the embedded font atlas, adds the bloom with one bilinear fetch, tonemaps and dithers. This per-pixel pass is most of the GPU time, so it does as little as possible.
+
+## Panels and monitors
+
+`geometry()` turns the monitor layout into a `Geo`: the camera centres on the primary monitor's work area (minus the 8% icon column) and fits its focal length to `min(height, width * 9/16)`, so a portrait or narrow monitor still frames every world. The map, console and war report are not fixed: `Scene::place()` hands `panels::Placer` the worlds (with their name tags), ships and the title card as weighted obstacles; the placer scores the four corners of every monitor's work area, keeps panels apart, and moves one only if a corner is clearly better, has stayed better for 1.5 s and the panel has stood still for 7 s (or it is badly covered). A move fades out, jumps, fades in. `Layout::parse` builds any monitor setup for tests and `--snap --layout`; `tests::every_layout_frames_every_world_and_keeps_panels_apart` runs nine of them.
 
 ## Window layering (GNOME, important)
 
