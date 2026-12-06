@@ -53,13 +53,15 @@ A **director** films the system on its own. It cuts between shots that follow wh
 
 ![system](docs/img/system.png)
 
+The worlds sit close together, and the most frequent shot is an **overview** with every world in one frame, each named with its live numbers. Ships fire stolen energy at the world they eat in short bursts of bolts.
+
 **Take over** any time:
 - Move the pointer over bare desktop to steer. Left and right orbit the camera, up and down tilt it.
 - Scroll to zoom, from the whole system down to a moon's surface.
 - Click a world to fly to it.
 - Rest the pointer on a world and the camera leans in.
 
-The director takes the camera back 20 s after you stop. Set `camera = director` or `camera = manual` to keep only one of them. Steering needs the helper extension, which tells the wallpaper whether the pointer is over the desktop or over an app.
+The director takes the camera back 20 s after you stop. Set `camera = director` or `camera = manual` to keep only one of them. With `camera = director`, clicking a world asks the director to cut to that world's shot. Steering needs the helper extension, which tells the wallpaper whether the pointer is over the desktop or over an app.
 
 **Hover** over any ship, defender, moon, the star (a CPU core sector) or the planet (memory) to see what it really is:
 

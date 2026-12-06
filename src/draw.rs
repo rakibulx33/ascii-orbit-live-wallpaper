@@ -132,6 +132,19 @@ fn streak(cv: &mut Canvas, v: &View, s: &Ship, (x, y): (f32, f32), pal: u8, b: f
     }
 }
 
+/// The line glyph closest to a screen direction (y down).
+fn dir_glyph(dx: f32, dy: f32) -> u8 {
+    if dx.abs() > 2.0 * dy.abs() {
+        b'-'
+    } else if dy.abs() > 2.0 * dx.abs() {
+        b'|'
+    } else if dx * dy > 0.0 {
+        b'\\'
+    } else {
+        b'/'
+    }
+}
+
 fn mirror(b: u8) -> u8 {
     match b {
         b'>' => b'<',
@@ -263,7 +276,8 @@ impl Battle {
         // render between the last two sim ticks: even motion at any frame rate
         let a = self.alpha();
         let at = |px: f32, py: f32, x: f32, y: f32| (px + (x - px) * a, py + (y - py) * a);
-        // ---- drain tethers: a flowing dotted line from the resource to the ship eating it
+        // ---- drain fire: the world being eaten shoots stolen energy at the ship, in
+        // short bursts of bolts with a muzzle flash and an impact spark (never a solid ray)
         for (i, s) in self.ships.iter().enumerate() {
             if !s.live() || !s.scanned {
                 continue;
@@ -273,23 +287,52 @@ impl Battle {
             };
             let hovered = self.hover == Some(Target::Ship(i));
             let base = if hovered {
-                0.85
+                0.95
             } else {
-                0.16 + 0.45 * (s.h.power * 4.0).min(1.0)
+                0.35 + 0.45 * (s.h.power * 4.0).min(1.0)
             };
+            let pal = kind_pal(s.h.kind);
             let (sx, sy) = at(s.px, s.py, s.x, s.y);
             let (dx, dy) = (sx - rx, sy - ry);
-            let steps = ((dx.abs() / v.cw).max(dy.abs() / v.ch) * 0.8) as i32;
-            for k in 2..steps.max(2) - 1 {
-                let f = k as f32 / steps as f32;
-                // particles travel from the resource toward the ship: it is being drained
-                let flow = (k as f32 - t * 2.5).rem_euclid(5.0) < 1.0;
-                let (g, b) = if flow {
-                    (b'o', base * 1.4)
-                } else {
-                    (b'.', base * 0.7)
-                };
-                cv.put(rx + dx * f, ry + dy * f, g, kind_pal(s.h.kind), b);
+            let len = (dx * dx + dy * dy).sqrt();
+            if len < v.cw * 3.0 {
+                continue;
+            }
+            let (ux, uy) = (dx / len, dy / len);
+            // one cell along the bolt's direction, in px
+            let cell = 1.0 / (ux.abs() / v.cw).max(uy.abs() / v.ch);
+            let g = dir_glyph(dx, dy);
+            let speed = 420.0 * (0.7 + s.h.power.min(1.0));
+            let flight = len / speed;
+            let cycle = flight + 0.7 + 0.8 * (1.0 - s.h.power.min(1.0));
+            let phase = (s.h.pid % 97) as f32 * 0.137;
+            let bolts = 1 + (s.h.power * 8.0).min(2.0) as i32;
+            for k in 0..bolts {
+                let age = (t + phase - k as f32 * 0.14).rem_euclid(cycle);
+                if age < 0.06 {
+                    cv.put(rx + ux * cell, ry + uy * cell, b'+', pal, base * 1.3); // muzzle
+                }
+                if age > flight {
+                    if age < flight + 0.08 {
+                        cv.put(sx - ux * cell, sy - uy * cell, b'*', pal, base * 1.4); // hit
+                    }
+                    continue;
+                }
+                let d = age * speed;
+                let (x, y) = (rx + ux * d, ry + uy * d);
+                cv.put(x, y, b'o', pal, base * 1.5);
+                for j in 1..3 {
+                    let back = cell * j as f32;
+                    if d > back {
+                        cv.put(
+                            x - ux * back,
+                            y - uy * back,
+                            g,
+                            pal,
+                            base * (1.0 - 0.3 * j as f32),
+                        );
+                    }
+                }
             }
         }
         // ---- fronts: each threat class holds a zone, marked by a small emblem (no text)
@@ -365,15 +408,7 @@ impl Battle {
         for s in &self.shots {
             let (dx, dy) = (s.vx, s.vy);
             let (x, y) = at(s.px, s.py, s.x, s.y);
-            let g = if dx.abs() > 2.0 * dy.abs() {
-                b'-'
-            } else if dy.abs() > 2.0 * dx.abs() {
-                b'|'
-            } else if dx * dy > 0.0 {
-                b'\\'
-            } else {
-                b'/'
-            };
+            let g = dir_glyph(dx, dy);
             // tracer: a dim tail one cell behind the bolt
             let sp = (dx * dx + dy * dy).sqrt().max(1e-3);
             let back = v.cw.max(v.ch) * 0.9;

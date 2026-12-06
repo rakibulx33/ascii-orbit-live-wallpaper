@@ -39,10 +39,10 @@ pub fn norm(a: V3) -> V3 {
 
 pub const STAR_R: f32 = 2.4;
 pub const PLANET_R: f32 = 1.0;
-pub const PLANET_ORBIT: f32 = 15.0;
+pub const PLANET_ORBIT: f32 = 9.0;
 pub const MOON_R: f32 = 0.45;
-pub const GATE_R: f32 = 2.4;
-pub const GATE_ORBIT: f32 = 27.0;
+pub const GATE_R: f32 = 2.0;
+pub const GATE_ORBIT: f32 = 13.0;
 pub const MAX_MOONS: usize = 4;
 /// The ring's outer edge (swap ring) in planet radii, as drawn by the shader.
 #[cfg(test)]
@@ -54,6 +54,8 @@ pub enum Body {
     Planet,
     Moon(usize),
     Gate,
+    /// the middle of star, planet and gate (wide shots)
+    System,
 }
 
 #[derive(Clone, Debug)]
@@ -85,8 +87,10 @@ impl World {
                 add(planet, add(mul(e1, a.cos() * r), mul(e2, a.sin() * r)))
             })
             .collect();
-        let ga = 2.4 + t * 0.0011;
-        let gate = [ga.cos() * GATE_ORBIT, 1.2, ga.sin() * GATE_ORBIT];
+        // the gate keeps station a little ahead of the planet, so star, planet, moons
+        // and gate always sit together and fit in one shot
+        let ga = pa + 1.15;
+        let gate = [ga.cos() * GATE_ORBIT, 1.0, ga.sin() * GATE_ORBIT];
         World {
             star: [0.0; 3],
             planet,
@@ -103,6 +107,7 @@ impl World {
             Body::Planet => self.planet,
             Body::Moon(i) => self.moons.get(i).copied().unwrap_or(self.planet),
             Body::Gate => self.gate,
+            Body::System => mul(add(add(self.star, self.planet), self.gate), 1.0 / 3.0),
         }
     }
 
@@ -112,6 +117,7 @@ impl World {
             Body::Planet => PLANET_R,
             Body::Moon(_) => MOON_R,
             Body::Gate => GATE_R,
+            Body::System => 0.0,
         }
     }
 
@@ -258,11 +264,12 @@ pub enum Shot {
     StarClose,
     GateWatch,
     MoonFly,
+    Overview,
     PullBack,
 }
 
 impl Shot {
-    pub const ALL: [Shot; 8] = [
+    pub const ALL: [Shot; 9] = [
         Shot::Tour,
         Shot::RingPlane,
         Shot::Battle,
@@ -270,6 +277,7 @@ impl Shot {
         Shot::StarClose,
         Shot::GateWatch,
         Shot::MoonFly,
+        Shot::Overview,
         Shot::PullBack,
     ];
     pub fn name(self) -> String {
@@ -284,18 +292,20 @@ impl Shot {
             Shot::StarClose => "THE STAR . CPU",
             Shot::GateWatch => "THE GATE . NETWORK",
             Shot::MoonFly => "MOON FLYBY . DISKS",
+            Shot::Overview => "OVERVIEW . EVERY WORLD",
             Shot::PullBack => "THE SYSTEM",
         }
-    }
-    /// The world this shot is about.
-    pub fn focus(self) -> Body {
-        self.frame().0
     }
     /// Shots that keep the planet (where the battle is fought) in frame.
     fn planet_framed(self) -> bool {
         matches!(
             self,
-            Shot::Tour | Shot::RingPlane | Shot::Battle | Shot::TopDown | Shot::MoonFly
+            Shot::Tour
+                | Shot::RingPlane
+                | Shot::Battle
+                | Shot::TopDown
+                | Shot::MoonFly
+                | Shot::Overview
         )
     }
     /// (focus, pitch, distance, yaw drift rad/s)
@@ -308,7 +318,8 @@ impl Shot {
             Shot::StarClose => (Body::Star, 0.16, 11.0, 0.022),
             Shot::GateWatch => (Body::Gate, 0.22, 11.0, 0.030),
             Shot::MoonFly => (Body::Moon(0), 0.22, 3.4, 0.050),
-            Shot::PullBack => (Body::Star, 0.55, 44.0, 0.008),
+            Shot::Overview => (Body::System, 0.42, 25.0, 0.012),
+            Shot::PullBack => (Body::System, 0.62, 34.0, 0.008),
         }
     }
 }
@@ -352,6 +363,8 @@ pub struct Rig {
     mdist: Option<f32>,
     /// seconds since the last cut (drives the title card)
     pub since_cut: f32,
+    /// which moon the moon flyby visits
+    moon: usize,
 }
 
 impl Rig {
@@ -378,6 +391,7 @@ impl Rig {
             mpitch: pitch,
             mdist: None,
             since_cut: 99.0,
+            moon: 0,
         }
     }
 
@@ -397,14 +411,24 @@ impl Rig {
         self.shot_len = 16.0 + self.rand() * 12.0;
         // film the lit side: a random angle off the sunward direction, either side
         let side = if self.rand() < 0.5 { -1.0 } else { 1.0 };
-        self.yoff = side * (0.45 + 0.75 * self.rand());
+        let wide = matches!(s, Shot::Overview | Shot::PullBack);
+        self.yoff = side
+            * if wide {
+                0.15 + 0.35 * self.rand()
+            } else {
+                0.45 + 0.75 * self.rand()
+            };
     }
 
     fn next_shot(&mut self, ships: bool, moons: usize) -> Shot {
+        // the overview (every world in one frame) comes up most often
         let pool: &[Shot] = &[
+            Shot::Overview,
             Shot::Tour,
+            Shot::Overview,
             Shot::RingPlane,
             Shot::StarClose,
+            Shot::Overview,
             Shot::TopDown,
             Shot::GateWatch,
             Shot::MoonFly,
@@ -414,6 +438,9 @@ impl Rig {
             let s = pool[(self.rand() * pool.len() as f32) as usize % pool.len()];
             if s == self.shot || (s == Shot::MoonFly && moons == 0) {
                 continue;
+            }
+            if s == Shot::MoonFly {
+                self.moon = (self.rand() * moons as f32) as usize % moons;
             }
             // with ships around, keep the battlefield (the planet) on screen
             if ships && !s.planet_framed() {
@@ -438,8 +465,8 @@ impl Rig {
             let s = match mood {
                 Mood::War => {
                     if self.shot == Shot::Battle {
-                        [Shot::RingPlane, Shot::Tour, Shot::TopDown]
-                            [(self.rand() * 3.0) as usize % 3]
+                        [Shot::RingPlane, Shot::Overview, Shot::Tour, Shot::TopDown]
+                            [(self.rand() * 4.0) as usize % 4]
                     } else {
                         Shot::Battle
                     }
@@ -470,9 +497,14 @@ impl Rig {
                     Body::Planet => 7.6,
                     Body::Moon(_) => 3.4,
                     Body::Gate => 11.0,
+                    Body::System => 25.0,
                 });
                 (self.focus, self.mpitch, d, 0.0)
             }
+        };
+        let body = match body {
+            Body::Moon(_) if self.mode == Mode::Director => Body::Moon(self.moon),
+            b => b,
         };
         let body = match body {
             Body::Moon(i) if i >= w.moons.len() => Body::Planet,
@@ -530,6 +562,24 @@ impl Rig {
         self.mdist = None;
     }
 
+    /// Director-only click: cut to the shot about that world (the user never steers).
+    pub fn request(&mut self, b: Body) {
+        let s = match b {
+            Body::Star => Shot::StarClose,
+            Body::Planet => Shot::Tour,
+            Body::Moon(i) => {
+                self.moon = i;
+                Shot::MoonFly
+            }
+            Body::Gate => Shot::GateWatch,
+            Body::System => Shot::Overview,
+        };
+        self.mode = Mode::Director;
+        self.since_cut = 0.0;
+        self.cut(s);
+        self.shot_len = 30.0;
+    }
+
     /// Hold a fixed pose (snapshots): look at `b` from yaw/pitch/dist.
     pub fn pose(&mut self, b: Body, yaw: f32, pitch: f32, dist: f32) {
         self.focus_on(b);
@@ -573,6 +623,11 @@ fn ring_pitch(axis: V3, yaw: f32, mut pitch: f32, want: f32, exact: bool) -> f32
 /// Camera yaw that looks at `b` from the star's side (the star itself: any side).
 fn sun_yaw(w: &World, b: Body) -> f32 {
     let d = sub(w.star, w.pos(b));
+    if b == Body::System {
+        // wide shots look from the far side of the gate, so it sits behind the worlds
+        let d = sub(w.pos(b), w.gate);
+        return d[0].atan2(d[2]);
+    }
     if b == Body::Star || dot(d, d) < 1e-6 {
         return 0.6;
     }
@@ -667,6 +722,35 @@ mod tests {
             r.direct(Mood::Calm, true, 2);
             assert!(r.shot.planet_framed() || r.shot_t <= 4.0);
         }
+    }
+
+    #[test]
+    fn overview_frames_every_world() {
+        let w = World::at(500.0, 4);
+        let mut r = Rig::new(&w, 3);
+        r.play(Shot::Overview, Mood::Calm);
+        r.settle(&w, 1.0);
+        let c = r.cam((960.0, 540.0), 1080.0);
+        for b in w.bodies() {
+            let (x, y, _) = c.project(w.pos(b)).unwrap();
+            assert!(
+                (0.0..1920.0).contains(&x) && (0.0..1080.0).contains(&y),
+                "{b:?} at {x},{y}"
+            );
+        }
+    }
+
+    #[test]
+    fn director_click_cuts_to_that_world() {
+        let w = World::at(0.0, 3);
+        let mut r = Rig::new(&w, 5);
+        r.request(Body::Moon(2));
+        assert_eq!(
+            (r.shot, r.mode, r.since_cut),
+            (Shot::MoonFly, Mode::Director, 0.0)
+        );
+        r.request(Body::Gate);
+        assert_eq!(r.shot, Shot::GateWatch);
     }
 
     #[test]

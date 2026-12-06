@@ -47,8 +47,8 @@ uniform int uTxt[200]; uniform ivec2 uTxtOrg;
 uniform int uSeed[7]; uniform ivec2 uSeedOrg;
 
 const float PI = 3.14159265, TAU = 6.2831853;
-const float STAR_R = 2.4, PLANET_R = 1.0, MOON_R = 0.45, GATE_R = 2.4;
-const float ORBIT_P = 15.0, ORBIT_G = 27.0, BELT0 = 19.5, BELT1 = 23.0;
+const float STAR_R = 2.4, PLANET_R = 1.0, MOON_R = 0.45, GATE_R = 2.0;
+const float ORBIT_P = 9.0, ORBIT_G = 13.0, BELT0 = 16.0, BELT1 = 18.5;
 
 uint pcg(uint v){ uint s=v*747796405u+2891336453u; uint w=((s>>((s>>28u)+4u))^s)*277803737u; return (w>>22u)^w; }
 float hsh(ivec2 p, int s){ return float(pcg(uint(p.x)*73856093u ^ pcg(uint(p.y)*19349663u + uint(s)*83492791u))) / 4294967295.0; }

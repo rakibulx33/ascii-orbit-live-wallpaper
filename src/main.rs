@@ -821,48 +821,22 @@ impl Scene {
     }
 
     /// World labels, the shot title card and the minimap for this frame.
-    fn deco(
-        &self,
-        s: &sim::Battle,
-        g: &Geo,
-        cfg: &config::Config,
-        hover: Option<(f32, f32)>,
-    ) -> sim::Deco {
+    fn deco(&self, s: &sim::Battle, g: &Geo, cfg: &config::Config) -> sim::Deco {
         use cam::Body;
         let (w, c, snap) = (&self.world, &self.cam, &s.snap);
         let mut d = sim::Deco::default();
-        let hovered = hover.and_then(|p| cam::pick(c, w, p.0, p.1));
-        let (focus, all) = match self.rig.mode {
-            cam::Mode::Manual => (Some(self.rig.focus), false),
-            cam::Mode::Director => (
-                Some(self.rig.shot.focus()),
-                self.rig.shot == cam::Shot::PullBack,
-            ),
-        };
-        if s.life().fade > 0.5 {
+        if s.life().fade > 0.5 && cfg.labels != config::Labels::Off {
+            // every world on screen is named, whoever holds the camera
             for b in w.bodies() {
-                let show = match cfg.labels {
-                    config::Labels::Off => false,
-                    config::Labels::Always => true,
-                    // the wide shot names the big worlds; moons only when looked at
-                    // the main worlds are always named; moons when looked at or near
-                    config::Labels::Auto => {
-                        !matches!(b, Body::Moon(_))
-                            || hovered == Some(b)
-                            || focus == Some(b)
-                            || (!all
-                                && c.project(w.pos(b))
-                                    .is_some_and(|(_, _, z)| c.px(cam::MOON_R, z) > g.ph * 0.03))
-                    }
-                };
                 let p = w.pos(b);
                 let rad = cam::World::radius(b);
-                let Some((x, y, z)) = c.project(p).filter(|_| show) else {
+                let Some((x, y, z)) = c.project(p) else {
                     continue;
                 };
                 // a body hides its own centre: test the point of its limb facing us
                 let near = cam::add(p, cam::mul(cam::norm(cam::sub(c.eye, p)), rad * 1.02));
-                if x < 0.0 || y < 0.0 || x > g.w || y > g.h || c.occluded(w, near) {
+                let hidden = c.occluded(w, near) && cfg.labels != config::Labels::Always;
+                if x < 0.0 || y < 0.0 || x > g.w || y > g.h || hidden {
                     continue;
                 }
                 let (head, sub, pal) = match b {
@@ -905,6 +879,7 @@ impl Scene {
                         ),
                         sim::P_INTRUDER,
                     ),
+                    Body::System => continue,
                 };
                 d.labels.push(sim::Label {
                     x,
@@ -924,8 +899,8 @@ impl Scene {
         }
         let m = |p: cam::V3| {
             (
-                (p[0] / 30.0).clamp(-1.0, 1.0),
-                (p[2] / 30.0).clamp(-1.0, 1.0),
+                (p[0] / 18.0).clamp(-1.0, 1.0),
+                (p[2] / 18.0).clamp(-1.0, 1.0),
             )
         };
         for (p, gl, pal) in [
@@ -1164,6 +1139,8 @@ fn run(o: Opts) -> Result<(), String> {
                         sc.rig.focus_on(b);
                         user_at = now;
                     }
+                    // director only: the click asks the director for that world's shot
+                    Some(b) => sc.rig.request(b),
                     _ if cfg.clicks => sc.pulse = [x, y, sc.clock],
                     _ => {}
                 }
@@ -1270,7 +1247,7 @@ fn run(o: Opts) -> Result<(), String> {
         sc.step(dt, raw, &g, &steer, s.moons.len());
         s.set_view(sc.view(&g, s.life().scale));
         s.set_hover(if hover_ok { raw } else { None });
-        s.deco = sc.deco(&s, &g, &cfg, if hover_ok { raw } else { None });
+        s.deco = sc.deco(&s, &g, &cfg);
         let t_sim = Instant::now();
         let ticks = s.step(dt);
         let upload = ticks > 0 || first;
@@ -1483,7 +1460,7 @@ fn snap(o: Opts) -> Result<(), String> {
         sc.step(1.0 / 30.0, raw, &g, &steer, s.moons.len());
         s.set_view(sc.view(&g, s.life().scale));
         s.set_hover(raw);
-        s.deco = sc.deco(&s, &g, &cfg, raw);
+        s.deco = sc.deco(&s, &g, &cfg);
         s.tick();
         s.stamp(&mut overlay, cfg.hud);
         sc.caption(&s, false);
