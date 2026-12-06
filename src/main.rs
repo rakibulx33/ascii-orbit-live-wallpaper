@@ -1028,6 +1028,7 @@ fn run(o: Opts) -> Result<(), String> {
     let mut first = true;
     // hitch telemetry per stats window: late frames, worst frame gap, worst swap
     let mut hitches = 0u32;
+    let mut last_period = Duration::ZERO;
     let mut max_gap = Duration::ZERO;
     let mut max_swap = Duration::ZERO;
 
@@ -1170,9 +1171,12 @@ fn run(o: Opts) -> Result<(), String> {
             next_frame = now + period;
         }
         let gap = now.duration_since(last_frame);
-        if !first && gap > period * 2 && gap < Duration::from_secs(5) {
+        // late = more than two periods, measured against the slower of this frame's and the
+        // last one's pace (switching 15 -> 30 fps is not a hitch)
+        if !first && gap > period.max(last_period) * 2 && gap < Duration::from_secs(5) {
             hitches += 1;
         }
+        last_period = period;
         max_gap = max_gap.max(gap.min(Duration::from_secs(5)));
         // ---- frame
         let dt = now.duration_since(last_frame).as_secs_f32().min(0.1);
