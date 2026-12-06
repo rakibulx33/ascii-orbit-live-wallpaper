@@ -410,6 +410,17 @@ impl View {
             moon_at: Vec::new(),
         }
     }
+    /// Where core sector `k` sits on the star's limb (screen px). The shader, hover and
+    /// hog fire all use this one mapping: sector k is centred at angle (k + 0.5) / 8 turn - pi.
+    pub fn core_pt(&self, k: usize) -> Option<(f32, f32)> {
+        let a = (k as f32 + 0.5) / SECTORS as f32 * TAU - PI;
+        (self.star.2 > 0.0).then(|| {
+            (
+                self.star.0 + a.cos() * self.star.2,
+                self.star.1 + a.sin() * self.star.2,
+            )
+        })
+    }
     pub fn on_screen(&self, b: (f32, f32, f32)) -> bool {
         b.2 > 0.0 && b.0 > 0.0 && b.0 < self.w && b.1 > 0.0 && b.1 < self.h
     }
@@ -1383,17 +1394,12 @@ impl Battle {
         let v = &self.view;
         let h = &s.h;
         let mut out = Vec::with_capacity(4);
-        let limb = |b: (f32, f32, f32)| {
-            let a = (s.y - b.1).atan2(s.x - b.0);
-            (b.0 + a.cos() * b.2, b.1 + a.sin() * b.2)
-        };
         let cores = self.snap.ncores.max(1) as f32;
-        if h.cpu > 3.0 {
-            let p = if v.on_screen(v.star) {
-                limb(v.star)
-            } else {
-                limb((v.c.0, v.c.1, v.r))
-            };
+        // CPU comes from the sector of the core it runs on, even when the star is off
+        // screen (the bolts fly in from that side)
+        if h.cpu > 3.0
+            && let Some(p) = v.core_pt(self.core_sector(h.core))
+        {
             out.push((p, (h.cpu / 100.0 / cores * 4.0).clamp(0.1, 1.0), P_HOG_HI));
         }
         let mem = self.snap.mem_total.max(1) as f32;
@@ -1415,14 +1421,16 @@ impl Battle {
         out
     }
 
+    /// The star sector of a CPU core (the same grouping as the heat uniforms).
+    pub fn core_sector(&self, core: u32) -> usize {
+        let n = self.snap.cores.len().max(1);
+        (core as usize).min(n - 1) * SECTORS / n
+    }
+
     pub fn drain_point(&self, s: &Ship) -> Option<(f32, f32)> {
         let v = &self.view;
         match s.h.kind {
-            Kind::Hog if v.on_screen(v.star) => {
-                // feeds on the star (CPU): the limb facing the ship
-                let a = (s.y - v.star.1).atan2(s.x - v.star.0);
-                Some((v.star.0 + a.cos() * v.star.2, v.star.1 + a.sin() * v.star.2))
-            }
+            Kind::Hog if v.star.2 > 0.0 => v.core_pt(self.core_sector(s.h.core)),
             Kind::Intruder if v.on_screen(v.gate) => Some((v.gate.0, v.gate.1)),
             Kind::Hog => {
                 // the wedge of the core this process last ran on (same mapping as the shader)
@@ -1648,7 +1656,19 @@ impl Battle {
                 0.4 * (rad / v.r).powf(-1.5)
             };
             d.ang += w * TICK;
-            let mut goal = if d.kind == DefKind::Elevator {
+            // CPU scheduler sentinels guard the star (CPU), when it is on screen
+            let at_star = d.kind == DefKind::Scheduler && v.on_screen(v.star);
+            let star_rad = v.star.2 * if self.opt == "fortify" { 1.35 } else { 1.6 };
+            let star_pt = |a: f32| {
+                (
+                    v.star.0 + a.cos() * star_rad,
+                    v.star.1 + a.sin() * star_rad * 0.46,
+                )
+            };
+            let mut goal = if at_star {
+                let p = star_pt(d.ang);
+                (p.0, p.1, v.r)
+            } else if d.kind == DefKind::Elevator {
                 match self.moons.get(d.moon) {
                     Some(m) => (
                         m.x + (t * 0.8).cos() * 26.0,
@@ -1662,7 +1682,10 @@ impl Battle {
             };
             // the orbit point's own velocity, so defenders ride the orbit instead of chasing it
             let ahead = v.plane_pt(rad * (1.0 - 0.7 * d.rise), d.ang + w * TICK);
-            let mut goal_v = if d.kind == DefKind::Elevator {
+            let mut goal_v = if at_star {
+                let p = star_pt(d.ang + w * TICK);
+                ((p.0 - goal.0) / TICK, (p.1 - goal.1) / TICK)
+            } else if d.kind == DefKind::Elevator {
                 (0.0, 0.0)
             } else {
                 ((ahead.0 - goal.0) / TICK, (ahead.1 - goal.1) / TICK)
@@ -2305,6 +2328,20 @@ mod tests {
             )
         };
         assert_eq!(go(), go());
+    }
+
+    #[test]
+    fn core_sectors_agree_between_fire_and_hover() {
+        let mut b = Battle::new(4, Brain::default());
+        b.view.star = (900.0, 400.0, 80.0);
+        for k in 0..SECTORS {
+            // a point just inside the limb where core k's fire starts must hover as core k
+            let (x, y) = b.view.core_pt(k).unwrap();
+            let (x, y) = (900.0 + (x - 900.0) * 0.8, 400.0 + (y - 400.0) * 0.8);
+            assert_eq!(b.pick(x, y), Some(Target::Core(k)), "sector {k}");
+        }
+        b.view.star.2 = 0.0; // behind the camera: no star, no core point
+        assert!(b.view.core_pt(0).is_none());
     }
 
     #[test]

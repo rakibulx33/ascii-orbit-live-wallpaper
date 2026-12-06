@@ -86,9 +86,10 @@ float ringDensity(float u){
   d *= 0.70 + 0.30*sin(u*170. + sin(u*43.)*2.);
   return d;
 }
-// CPU core sectors live on the star, by world longitude (the star turns slowly)
+// CPU core sectors around the star, by screen angle (y down): sector k is centred at
+// (k+0.5)/8 turn - pi, the same mapping the sim uses for hover and hog fire
 float sector(float a, int which){
-  float sf = mod(a - uStarSpin + PI, TAU)/TAU*8. - 0.5;
+  float sf = mod(a + PI, TAU)/TAU*8. - 0.5;
   float s0 = floor(sf); int i0 = (int(s0)+8)%8; int i1 = (i0+1)%8;
   float f = sf-s0;
   return which==0 ? mix(uHeat[i0], uHeat[i1], f) : mix(uScorch[i0], uScorch[i1], f);
@@ -128,7 +129,8 @@ void main(){
     float mu = sat(-dot(n, rd));
     float lon = atan(n.z, n.x), lat = asin(clamp(n.y,-1.,1.));
     float gran = hsh(ivec2(int(floor((lon - uStarSpin)*14.)), int(floor(lat*9.)) + int(t*1.3)*97), 41);
-    float heat = sector(lon, 0), scor = sector(lon, 1);
+    float sa = atan(-dot(n,uCU), dot(n,uCR));
+    float heat = sector(sa, 0), scor = sector(sa, 1);
     float br = (0.55 + 0.55*sqrt(mu))*(0.70 + 0.45*uCpu) + (gran-0.5)*0.30 + 0.45*heat*heat;
     br *= 1.0 - 0.55*scor;                          // hogs leave sunspots on their core
     vec3 hot = mix(vec3(1.0,0.93,0.72), vec3(1.0,0.52,0.22), sat(uLoad));
@@ -144,7 +146,7 @@ void main(){
       vec3 cp = oc + rd*tc; float d = length(cp);
       float alt = (d - STAR_R)/STAR_R;
       if(alt > 0. && alt < 1.2){
-        float a = atan(cp.z, cp.x);
+        float a = atan(-dot(cp,uCU), dot(cp,uCR));
         float heat = sector(a, 0);
         float h = 0.10 + 0.55*heat*(0.65 + 0.35*sin(a*11. + t*1.7));
         float k = hsh(ivec2(int(a*60.), int(alt*30.) + int(t*4.)), 61);
@@ -325,6 +327,8 @@ void main(){
       glyph = (seg < 0.5 ? 35 : 61) - 32;
       float pulseG = 0.55 + 0.45*sin(ang*3. - t*(1.0+3.0*net));
       rgb = mix(vec3(0.55,0.45,1.0), vec3(0.40,1.0,1.0), pulseG)*(0.85+0.6*net)*uFade;
+      // intruders hitting the network make the ring flicker hot
+      if(uAtmo > 0.02 && hsh(cell, int(t*8.)) < uAtmo*0.6) rgb = mix(rgb, vec3(1.0,0.45,0.85)*1.3, uAtmo);
     } else if(rg < GATE_R - 0.30){
       // event horizon: traffic swirls in (rx) and out (tx)
       float dir = uNet.x >= uNet.y ? 1.0 : -1.0;
@@ -435,14 +439,6 @@ void main(){
     }
   }
 
-  // ---- planet atmosphere (screen space, around the projected limb) ----
-  if(!inDisk && !ringHit && length(uPlanetP-ro) < best){
-    float alt = (dsph - R)/R;
-    if(alt > 0. && alt < 0.14 && uAtmo > 0.01){
-      float flow = hsh(ivec2(int(atan(q.y,q.x)*40. + t*(1.+2.5*uAtmo)), int(alt*60.)), 31);
-      if(flow < uAtmo*0.7*(1.0-alt/0.14)){ glyph = (flow < uAtmo*0.25 ? 58 : 46) - 32; rgb = mix(uRingCol, vec3(0.6,1.0,0.9), 0.5)*(0.25+0.6*uAtmo)*uFade; }
-    }
-  }
   // ---- pointer dust over empty space ----------------------------------
   if(glyph == 0 || best > 1e7){
     float ripple = 0.5+0.5*sin(dm*0.085 - t*1.8);

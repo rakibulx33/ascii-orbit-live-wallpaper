@@ -8,11 +8,11 @@ Everything on screen comes from your system, read once per second:
 
 | On screen | Is really |
 |---|---|
-| The star | CPU. It burns brighter with load and turns orange-red under pressure. 8 sectors are your cores: hot cores throw flares off the limb, hogs leave sunspots |
-| The ringed planet | RAM. Bright ring / shimmering band / faint ring = used / page cache / free. City lights on the night side are cached pages |
+| The star | CPU. It burns brighter with load and turns orange-red under CPU pressure (usage, load, CPU stall). 8 sectors around it are your cores: hot cores throw flares, hogs leave sunspots and fire from the sector of the core they run on. CPU scheduler sentinels `<o>` circle it |
+| The ringed planet | RAM. Bright ring / shimmering band / faint ring = used / page cache / free. City lights on the night side are cached pages. It turns ember-red under memory pressure |
 | Thin outer ring | Swap. It turns red as it fills |
 | Moons | Your disks. Darker = fuller, dust plumes while busy, cracks while a miner eats them |
-| The wormhole gate | Network. Its event horizon swirls inward with download, outward with upload |
+| The wormhole gate | Network. Its event horizon swirls inward with download, outward with upload. The firewall arc stands here against intruders, and the ring flickers when they hit |
 | Asteroid belt | Your processes: denser with more of them. Zombies glow red |
 | Comets | A burst of new processes |
 | **HOG** gunship `=#>` | A process burning CPU for 3 s or more |

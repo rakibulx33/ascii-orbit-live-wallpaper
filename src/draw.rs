@@ -410,12 +410,18 @@ impl Battle {
             .iter()
             .filter(|s| s.live() && s.h.kind == Kind::Intruder)
         {
-            let a = (s.y - v.c.1).atan2(s.x - v.c.0);
+            // the firewall stands at the network gate (the planet if the gate is off screen)
+            let (c, r) = if v.on_screen(v.gate) {
+                ((v.gate.0, v.gate.1), v.gate.2 * 1.25)
+            } else {
+                (v.c, v.r * 1.08)
+            };
+            let a = (s.y - c.1).atan2(s.x - c.0);
             arc(
                 &mut cv,
-                v,
+                c,
                 a,
-                v.r * 1.08,
+                r,
                 0.36,
                 P_DEF_HI,
                 0.5 + 0.3 * (t * 1.5).sin().abs(),
@@ -1088,7 +1094,7 @@ impl Battle {
     }
 }
 
-fn arc(cv: &mut Canvas, v: &View, ang: f32, r: f32, span: f32, pal: u8, bright: f32) {
+fn arc(cv: &mut Canvas, c: (f32, f32), ang: f32, r: f32, span: f32, pal: u8, bright: f32) {
     for i in -2i32..=2 {
         let a = ang + i as f32 * span * 0.5;
         let (ca, sa) = (a.cos(), a.sin());
@@ -1104,8 +1110,8 @@ fn arc(cv: &mut Canvas, v: &View, ang: f32, r: f32, span: f32, pal: u8, bright: 
             b'\\'
         };
         cv.put(
-            v.c.0 + ca * r,
-            v.c.1 + sa * r,
+            c.0 + ca * r,
+            c.1 + sa * r,
             ch,
             pal,
             bright * (1.0 - 0.22 * i.abs() as f32),

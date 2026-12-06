@@ -576,8 +576,10 @@ struct Scene {
     /// camera zoom: wheel-set level x hover dwell, eased (> 1 = closer)
     zoom: f32,
     zoom_user: f32,
-    /// 0 healthy .. 1 critical, eased; tints the planet
+    /// memory pressure 0..1, eased: tints the planet (RAM)
     stress: f32,
+    /// CPU pressure 0..1, eased: the star's colour (CPU)
+    cpu_stress: f32,
     /// orbital clock of the solar system
     orbit_t: f32,
     rig: cam::Rig,
@@ -607,6 +609,7 @@ impl Scene {
             zoom: 1.0,
             zoom_user: 1.0,
             stress: 0.0,
+            cpu_stress: 0.0,
             orbit_t: 0.0,
             rig,
             world,
@@ -776,7 +779,7 @@ impl Scene {
             c: v.c,
             r: v.r,
             life: s.life(),
-            atmo: (s.atmo + s.atmo_hit).min(1.0),
+            atmo: s.atmo_hit.min(1.0),
             light: self.cam.to_cam(cam::norm(cam::sub(w.star, w.planet))),
             n: v.n,
             e1: v.e1,
@@ -809,7 +812,7 @@ impl Scene {
             comets,
             comet_a,
             cpu: snap.cpu,
-            load: self.stress,
+            load: self.cpu_stress,
             procs: (snap.nprocs as f32 / 700.0).clamp(0.05, 1.0),
             zomb: (snap.zombies as f32 / 30.0).min(0.35),
             orbits: if cfg.orbit_lines { 1.0 } else { 0.0 },
@@ -1224,7 +1227,15 @@ fn run(o: Opts) -> Result<(), String> {
         };
         let za = 1.0 - (-dt * 2.0).exp();
         sc.zoom += (sc.zoom_user * dwell - sc.zoom) * za;
-        sc.stress += (sim::smooth(0.2, 0.9, s.pressure) - sc.stress) * (1.0 - (-dt * 1.2).exp());
+        // each world shows its own pressure: RAM tints the planet, CPU colours the star
+        let ease = 1.0 - (-dt * 1.2).exp();
+        let sn = &s.snap;
+        let mem = sim::smooth(0.70, 0.97, sn.mem_frac()).max(sim::smooth(5.0, 40.0, sn.psi_mem));
+        let cpu = sim::smooth(0.5, 1.0, sn.cpu)
+            .max(sim::smooth(1.0, 2.0, sn.load1 / sn.ncores.max(1) as f32))
+            .max(sim::smooth(10.0, 60.0, sn.psi_cpu));
+        sc.stress += (mem - sc.stress) * ease;
+        sc.cpu_stress += (cpu - sc.cpu_stress) * ease;
         (s.speed, s.console_full) = (cfg.speed, cfg.console_full);
         (sc.speed_mul, sc.spin_mul) = (cfg.speed, cfg.spin);
         // the director takes the camera back after 20 s without the user
