@@ -296,18 +296,6 @@ impl Shot {
             Shot::PullBack => "THE SYSTEM",
         }
     }
-    /// Shots that keep the planet (where the battle is fought) in frame.
-    fn planet_framed(self) -> bool {
-        matches!(
-            self,
-            Shot::Tour
-                | Shot::RingPlane
-                | Shot::Battle
-                | Shot::TopDown
-                | Shot::MoonFly
-                | Shot::Overview
-        )
-    }
     /// (focus, pitch, distance, yaw drift rad/s)
     fn frame(self) -> (Body, f32, f32, f32) {
         match self {
@@ -365,6 +353,8 @@ pub struct Rig {
     pub since_cut: f32,
     /// which moon the moon flyby visits
     moon: usize,
+    /// position in the world-by-world tour
+    seq: usize,
 }
 
 impl Rig {
@@ -392,6 +382,7 @@ impl Rig {
             mdist: None,
             since_cut: 99.0,
             moon: 0,
+            seq: 0,
         }
     }
 
@@ -420,64 +411,33 @@ impl Rig {
             };
     }
 
-    fn next_shot(&mut self, ships: bool, moons: usize) -> Shot {
-        // the overview (every world in one frame) comes up most often
-        let pool: &[Shot] = &[
-            Shot::Overview,
-            Shot::Tour,
-            Shot::Overview,
-            Shot::RingPlane,
-            Shot::StarClose,
-            Shot::Overview,
-            Shot::TopDown,
-            Shot::GateWatch,
-            Shot::MoonFly,
-            Shot::PullBack,
-        ];
-        for _ in 0..8 {
-            let s = pool[(self.rand() * pool.len() as f32) as usize % pool.len()];
-            if s == self.shot || (s == Shot::MoonFly && moons == 0) {
-                continue;
-            }
-            if s == Shot::MoonFly {
-                self.moon = (self.rand() * moons as f32) as usize % moons;
-            }
-            // with ships around, keep the battlefield (the planet) on screen
-            if ships && !s.planet_framed() {
-                continue;
-            }
-            return s;
+    /// The next stop of the tour: every world in turn, one by one, then around again.
+    fn next_shot(&mut self, moons: usize) -> Shot {
+        let mut tour = vec![Shot::Overview, Shot::StarClose, Shot::Tour, Shot::RingPlane];
+        tour.extend(std::iter::repeat_n(Shot::MoonFly, moons.min(MAX_MOONS)));
+        tour.extend([Shot::GateWatch, Shot::TopDown]);
+        let i = self.seq % tour.len();
+        let moon_steps = (0..i).filter(|&k| tour[k] == Shot::MoonFly).count();
+        if tour[i] == Shot::MoonFly {
+            self.moon = moon_steps;
         }
-        Shot::Tour
+        self.seq += 1;
+        tour[i]
     }
 
-    /// Director: pick and play shots from the sim's mood.
-    pub fn direct(&mut self, mood: Mood, ships: bool, moons: usize) {
+    /// Director: a war opens on the battle and the end of one pulls back; otherwise it
+    /// visits every world one by one.
+    pub fn direct(&mut self, mood: Mood, moons: usize) {
         if mood != self.mood {
             self.mood = mood;
             match mood {
                 Mood::War => self.cut(Shot::Battle),
                 Mood::End => self.cut(Shot::PullBack),
-                Mood::Calm => self.cut(Shot::Tour),
-                Mood::Boot => self.cut(Shot::Tour),
+                Mood::Calm | Mood::Boot => self.cut(Shot::Overview),
             }
-        } else if self.shot_t > self.shot_len {
-            let s = match mood {
-                Mood::War => {
-                    if self.shot == Shot::Battle {
-                        [Shot::RingPlane, Shot::Overview, Shot::Tour, Shot::TopDown]
-                            [(self.rand() * 4.0) as usize % 4]
-                    } else {
-                        Shot::Battle
-                    }
-                }
-                Mood::Boot | Mood::End => self.shot,
-                Mood::Calm => self.next_shot(ships, moons),
-            };
+        } else if self.shot_t > self.shot_len && mood != Mood::End && mood != Mood::Boot {
+            let s = self.next_shot(moons);
             self.cut(s);
-        } else if ships && !self.shot.planet_framed() && self.shot_t > 4.0 {
-            // a hostile showed up while we were sightseeing: go back to the planet
-            self.cut(Shot::Tour);
         }
     }
 
@@ -710,18 +670,28 @@ mod tests {
     }
 
     #[test]
-    fn director_cuts_to_battle_on_war_and_back_to_the_planet_with_ships() {
+    fn director_opens_war_on_the_battle_then_tours_every_world() {
         let w = World::at(0.0, 2);
         let mut r = Rig::new(&w, 7);
-        r.direct(Mood::Calm, false, 2);
-        r.direct(Mood::War, true, 2);
+        r.direct(Mood::Calm, 2);
+        r.direct(Mood::War, 2);
         assert_eq!(r.shot, Shot::Battle);
-        r.direct(Mood::Calm, true, 2);
-        for _ in 0..2000 {
-            r.step(0.1, &w, None, 1.0, 1.0);
-            r.direct(Mood::Calm, true, 2);
-            assert!(r.shot.planet_framed() || r.shot_t <= 4.0);
+        let mut seen = Vec::new();
+        for _ in 0..12 {
+            r.shot_t = 1e6;
+            r.direct(Mood::War, 2);
+            seen.push((r.shot, r.moon));
         }
+        for s in [Shot::Overview, Shot::StarClose, Shot::Tour, Shot::GateWatch] {
+            assert!(seen.iter().any(|x| x.0 == s), "{s:?} never shown");
+        }
+        // both moons get their own flyby, in order
+        let moons: Vec<usize> = seen
+            .iter()
+            .filter(|x| x.0 == Shot::MoonFly)
+            .map(|x| x.1)
+            .collect();
+        assert_eq!(&moons[..2], &[0, 1]);
     }
 
     #[test]

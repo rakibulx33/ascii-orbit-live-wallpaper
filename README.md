@@ -53,7 +53,7 @@ A **director** films the system on its own. It cuts between shots that follow wh
 
 ![system](docs/img/system.png)
 
-The worlds sit close together, and the most frequent shot is an **overview** with every world in one frame, each named with its live numbers. Ships fire stolen energy at the world they eat in short bursts of bolts.
+The worlds sit close together, and the most frequent shot is an **overview** with every world in one frame, each named with its live numbers. Every ship is linked to every resource its process really uses: bolts fly to it from the star (CPU), the rings (RAM), the busiest moon (disk I/O) and the gate (network), in short bursts in that resource's colour. The director visits the worlds one by one: overview, star, planet, ring plane, each moon, gate, zenith, then around again.
 
 **Take over** any time:
 - Move the pointer over bare desktop to steer. Left and right orbit the camera, up and down tilt it.

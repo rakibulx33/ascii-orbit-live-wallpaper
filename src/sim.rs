@@ -410,7 +410,7 @@ impl View {
             moon_at: Vec::new(),
         }
     }
-    fn on_screen(&self, b: (f32, f32, f32)) -> bool {
+    pub fn on_screen(&self, b: (f32, f32, f32)) -> bool {
         b.2 > 0.0 && b.0 > 0.0 && b.0 < self.w && b.1 > 0.0 && b.1 < self.h
     }
     /// The world a kind of ship lives around: hogs circle the star (CPU), intruders
@@ -1374,6 +1374,45 @@ impl Battle {
                 0.0
             },
         );
+    }
+
+    /// Every resource a ship really uses, as (screen point on that world, share 0..1,
+    /// palette): CPU on the star, RAM on the ring, disk I/O on the busiest moon,
+    /// network on the gate. Zero-use resources are left out.
+    pub fn links(&self, s: &Ship) -> Vec<((f32, f32), f32, u8)> {
+        let v = &self.view;
+        let h = &s.h;
+        let mut out = Vec::with_capacity(4);
+        let limb = |b: (f32, f32, f32)| {
+            let a = (s.y - b.1).atan2(s.x - b.0);
+            (b.0 + a.cos() * b.2, b.1 + a.sin() * b.2)
+        };
+        let cores = self.snap.ncores.max(1) as f32;
+        if h.cpu > 3.0 {
+            let p = if v.on_screen(v.star) {
+                limb(v.star)
+            } else {
+                limb((v.c.0, v.c.1, v.r))
+            };
+            out.push((p, (h.cpu / 100.0 / cores * 4.0).clamp(0.1, 1.0), P_HOG_HI));
+        }
+        let mem = self.snap.mem_total.max(1) as f32;
+        if h.rss as f32 > mem * 0.005 {
+            out.push((
+                self.ring_toward(s).1,
+                (h.rss as f32 / mem * 12.0).clamp(0.1, 1.0),
+                P_DEF_HI,
+            ));
+        }
+        if h.io > 65536.0
+            && let Some(m) = self.moons.iter().max_by(|a, b| a.io.total_cmp(&b.io))
+        {
+            out.push(((m.x, m.y), (h.io / 8e6).clamp(0.1, 1.0), P_MINER));
+        }
+        if (!h.remote.is_empty() || h.kind == Kind::Intruder) && v.on_screen(v.gate) {
+            out.push(((v.gate.0, v.gate.1), 0.6, P_INTRUDER));
+        }
+        out
     }
 
     pub fn drain_point(&self, s: &Ship) -> Option<(f32, f32)> {

@@ -545,7 +545,6 @@ struct Steer {
     /// pointer as a joystick (-1..1, -1..1) while the user steers
     user: Option<(f32, f32)>,
     mood: cam::Mood,
-    ships: bool,
     /// slower camera drift when idle / on battery / behind a fullscreen app
     pace: f32,
     /// live process count (comets mark bursts of new processes)
@@ -657,7 +656,7 @@ impl Scene {
         self.orbit_t += dt;
         self.world = cam::World::at(self.orbit_t, moons);
         if self.rig.mode == cam::Mode::Director {
-            self.rig.direct(st.mood, st.ships, moons);
+            self.rig.direct(st.mood, moons);
         }
         self.rig
             .step(dt, &self.world, st.user, 1.0 / self.zoom.max(0.05), st.pace);
@@ -1244,7 +1243,6 @@ fn run(o: Opts) -> Result<(), String> {
                 )
             }),
             mood: mood(s.phase),
-            ships: s.ships.iter().any(|x| x.live()),
             pace: if recent { 1.0 } else { 0.7 },
             procs: s.snap.nprocs,
         };
@@ -1407,8 +1405,7 @@ fn snap(o: Opts) -> Result<(), String> {
         } else if let Some(sh) = shot {
             sc.rig.play(sh, mood(s.phase));
         } else {
-            sc.rig
-                .direct(mood(s.phase), s.ships.iter().any(|x| x.live()), moons);
+            sc.rig.direct(mood(s.phase), moons);
         }
         sc.rig.settle(&sc.world, 1.0);
         sc.cam = sc.rig.cam(g.c0, g.ph);
@@ -1457,7 +1454,6 @@ fn snap(o: Opts) -> Result<(), String> {
         let steer = Steer {
             user: None,
             mood: mood(s.phase),
-            ships: s.ships.iter().any(|x| x.live()),
             pace: 1.0,
             procs: s.snap.nprocs,
         };

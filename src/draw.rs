@@ -132,6 +132,68 @@ fn streak(cv: &mut Canvas, v: &View, s: &Ship, (x, y): (f32, f32), pal: u8, b: f
     }
 }
 
+/// Bursts of bolts from `from` to `to`: muzzle flash, a head with a short tail, an impact
+/// spark. `share` (0..1) makes them faster, denser and more frequent.
+#[allow(clippy::too_many_arguments)]
+fn bolts(
+    cv: &mut Canvas,
+    v: &View,
+    from: (f32, f32),
+    to: (f32, f32),
+    pal: u8,
+    base: f32,
+    share: f32,
+    seed: f32,
+    t: f32,
+) {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    let len = (dx * dx + dy * dy).sqrt();
+    if len < v.cw * 3.0 {
+        return;
+    }
+    let (ux, uy) = (dx / len, dy / len);
+    // one cell along the bolt's direction, in px
+    let cell = 1.0 / (ux.abs() / v.cw).max(uy.abs() / v.ch);
+    let g = dir_glyph(dx, dy);
+    let speed = 420.0 * (0.7 + share);
+    let flight = len / speed;
+    let cycle = flight + 0.6 + 1.4 * (1.0 - share);
+    let n = 1 + (share * 2.5) as i32;
+    for k in 0..n {
+        let age = (t + seed - k as f32 * 0.14).rem_euclid(cycle);
+        if age < 0.06 {
+            cv.put(
+                from.0 + ux * cell,
+                from.1 + uy * cell,
+                b'+',
+                pal,
+                base * 1.3,
+            ); // muzzle
+        }
+        if age > flight {
+            if age < flight + 0.08 {
+                cv.put(to.0 - ux * cell, to.1 - uy * cell, b'*', pal, base * 1.4); // hit
+            }
+            continue;
+        }
+        let d = age * speed;
+        let (x, y) = (from.0 + ux * d, from.1 + uy * d);
+        cv.put(x, y, b'o', pal, base * 1.5);
+        for j in 1..3 {
+            let back = cell * j as f32;
+            if d > back {
+                cv.put(
+                    x - ux * back,
+                    y - uy * back,
+                    g,
+                    pal,
+                    base * (1.0 - 0.3 * j as f32),
+                );
+            }
+        }
+    }
+}
+
 /// The line glyph closest to a screen direction (y down).
 fn dir_glyph(dx: f32, dy: f32) -> u8 {
     if dx.abs() > 2.0 * dy.abs() {
@@ -276,63 +338,18 @@ impl Battle {
         // render between the last two sim ticks: even motion at any frame rate
         let a = self.alpha();
         let at = |px: f32, py: f32, x: f32, y: f32| (px + (x - px) * a, py + (y - py) * a);
-        // ---- drain fire: the world being eaten shoots stolen energy at the ship, in
-        // short bursts of bolts with a muzzle flash and an impact spark (never a solid ray)
+        // ---- resource fire: every world a ship feeds on (CPU star, RAM ring, disk moon,
+        // network gate) shoots that resource at it in short bursts of bolts; never a solid ray
         for (i, s) in self.ships.iter().enumerate() {
             if !s.live() || !s.scanned {
                 continue;
             }
-            let Some((rx, ry)) = self.drain_point(s) else {
-                continue;
-            };
             let hovered = self.hover == Some(Target::Ship(i));
-            let base = if hovered {
-                0.95
-            } else {
-                0.35 + 0.45 * (s.h.power * 4.0).min(1.0)
-            };
-            let pal = kind_pal(s.h.kind);
-            let (sx, sy) = at(s.px, s.py, s.x, s.y);
-            let (dx, dy) = (sx - rx, sy - ry);
-            let len = (dx * dx + dy * dy).sqrt();
-            if len < v.cw * 3.0 {
-                continue;
-            }
-            let (ux, uy) = (dx / len, dy / len);
-            // one cell along the bolt's direction, in px
-            let cell = 1.0 / (ux.abs() / v.cw).max(uy.abs() / v.ch);
-            let g = dir_glyph(dx, dy);
-            let speed = 420.0 * (0.7 + s.h.power.min(1.0));
-            let flight = len / speed;
-            let cycle = flight + 0.7 + 0.8 * (1.0 - s.h.power.min(1.0));
-            let phase = (s.h.pid % 97) as f32 * 0.137;
-            let bolts = 1 + (s.h.power * 8.0).min(2.0) as i32;
-            for k in 0..bolts {
-                let age = (t + phase - k as f32 * 0.14).rem_euclid(cycle);
-                if age < 0.06 {
-                    cv.put(rx + ux * cell, ry + uy * cell, b'+', pal, base * 1.3); // muzzle
-                }
-                if age > flight {
-                    if age < flight + 0.08 {
-                        cv.put(sx - ux * cell, sy - uy * cell, b'*', pal, base * 1.4); // hit
-                    }
-                    continue;
-                }
-                let d = age * speed;
-                let (x, y) = (rx + ux * d, ry + uy * d);
-                cv.put(x, y, b'o', pal, base * 1.5);
-                for j in 1..3 {
-                    let back = cell * j as f32;
-                    if d > back {
-                        cv.put(
-                            x - ux * back,
-                            y - uy * back,
-                            g,
-                            pal,
-                            base * (1.0 - 0.3 * j as f32),
-                        );
-                    }
-                }
+            let to = at(s.px, s.py, s.x, s.y);
+            for (k, (from, share, pal)) in self.links(s).into_iter().enumerate() {
+                let base = if hovered { 0.95 } else { 0.30 + 0.5 * share };
+                let seed = (s.h.pid % 97) as f32 * 0.137 + k as f32 * 0.41;
+                bolts(&mut cv, v, from, to, pal, base, share, seed, t);
             }
         }
         // ---- fronts: each threat class holds a zone, marked by a small emblem (no text)
