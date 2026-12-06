@@ -17,7 +17,7 @@ pub const CAP_HOSTILES: usize = 48;
 const CAP_ZOMBIES: usize = 12;
 const HOG_CPU: f32 = 15.0; // % of one core
 const HOG_SECS: f32 = 3.0;
-const LEECH_MEM: f32 = 0.03; // share of RAM
+const LEECH_MEM: f32 = 0.10; // share of RAM held (a big app at rest is not a leech)
 const LEECH_GROWTH: f32 = 50.0 * 1024.0 * 1024.0 / 60.0; // B/s
 const MINER_IO: f32 = 5.0 * 1024.0 * 1024.0; // B/s
 const PHANTOM_SECS: f32 = 5.0;
@@ -440,10 +440,12 @@ pub fn classify(v: &Vitals, ncores: u32, mem_total: u64) -> Option<(Kind, f32)> 
             best = Some((k, p));
         }
     };
+    // the kind is the resource it takes the largest share of, compared fairly
+    // (memory's 2.5x weight only sizes the ship, it must not win every tie)
     pick(Kind::Hog, p_cpu, v.cpu >= HOG_CPU && v.hot_s >= HOG_SECS);
     pick(
         Kind::Leech,
-        p_mem,
+        p_mem / 2.5,
         p_mem / 2.5 >= LEECH_MEM || v.rss_rate >= LEECH_GROWTH,
     );
     pick(Kind::Miner, p_io, v.io >= MINER_IO);
@@ -1148,6 +1150,22 @@ mod tests {
             ),
             None
         );
+        // a big app at rest (6% of RAM, idle) is not a threat; a leak is
+        assert_eq!(classify(&Vitals { rss: gb, ..base }, 8, 16 * gb), None);
+        let leak = Vitals {
+            rss: gb,
+            rss_rate: 2.0 * 1024.0 * 1024.0,
+            ..base
+        };
+        assert_eq!(classify(&leak, 8, 16 * gb).unwrap().0, Kind::Leech);
+        // half the CPU and 5% of RAM: it is a CPU hog, memory does not win the tie
+        let both = Vitals {
+            cpu: 400.0,
+            hot_s: 5.0,
+            rss: gb * 8 / 10,
+            ..base
+        };
+        assert_eq!(classify(&both, 8, 16 * gb).unwrap().0, Kind::Hog);
         let (k, p) = classify(
             &Vitals {
                 cpu: 400.0,

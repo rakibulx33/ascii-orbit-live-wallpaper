@@ -343,6 +343,11 @@ pub struct Deco {
     /// top-down minimap: (x, z in -1..1, glyph, palette), and the camera (x, z, heading)
     pub orrery: Vec<(f32, f32, u8, u8)>,
     pub orrery_cam: Option<(f32, f32, f32)>,
+    /// map rings (orbits, belt edges) as radii in map units, and the caption (mode . shot)
+    pub orrery_rings: Vec<(f32, u8)>,
+    pub orrery_caption: String,
+    /// focused world on the map (bracketed)
+    pub orrery_focus: Option<(f32, f32)>,
 }
 
 /// Screen geometry the sim needs (all px, canvas-relative).
@@ -572,6 +577,8 @@ pub struct Battle {
     pub cause: &'static str,
     /// labels, title card, minimap: set by the camera each frame
     pub deco: Deco,
+    /// ships and defenders are drawn as 3D hulls by the scene, not as ASCII sprites
+    pub hulls: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -636,6 +643,7 @@ impl Battle {
             speed: 1.0,
             cause: "cpu",
             deco: Deco::default(),
+            hulls: false,
         }
     }
 
@@ -1403,7 +1411,7 @@ impl Battle {
             out.push((p, (h.cpu / 100.0 / cores * 4.0).clamp(0.1, 1.0), P_HOG_HI));
         }
         let mem = self.snap.mem_total.max(1) as f32;
-        if h.rss as f32 > mem * 0.005 {
+        if h.rss as f32 > mem * 0.02 {
             out.push((
                 self.ring_toward(s).1,
                 (h.rss as f32 / mem * 12.0).clamp(0.1, 1.0),

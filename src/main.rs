@@ -16,6 +16,7 @@ mod input;
 mod platform;
 mod sim;
 
+use feed::Kind;
 use std::collections::VecDeque;
 use std::fs;
 use std::io::{BufRead, Write};
@@ -25,7 +26,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const HELP: &str = "\
-ascii-orbit: your computer as a planet at war (live ASCII wallpaper)
+ascii-orbit: your computer as a solar system at war (live ASCII wallpaper)
 
 usage:
   ascii-orbit                  run as wallpaper (single instance)
@@ -33,6 +34,8 @@ usage:
   ascii-orbit status           running?, fps, own CPU and RAM, environment hints
   ascii-orbit settings         open the settings window
   ascii-orbit reload           re-read ~/.config/ascii-orbit/config
+  ascii-orbit set KEY VALUE    change one setting live, e.g. set speed 1.5,
+                               set camera_speed 0.5, set camera both
   ascii-orbit privacy off|ips|full
   ascii-orbit autostart on|off start with your session (no root)
   ascii-orbit dump             print one live system snapshot as JSON
@@ -134,6 +137,19 @@ fn main() {
         }
         Some("settings") => cmd_settings(),
         Some("reload") => cmd_signal(libc::SIGHUP, "reloaded"),
+        Some("set") => match (a.get(1), a.get(2)) {
+            (Some(k), Some(v)) => config::set(k, v).map_err(|e| e.to_string()).and_then(|_| {
+                if running_pid().is_some() {
+                    cmd_signal(libc::SIGHUP, &format!("{k} = {v}"))
+                } else {
+                    Ok(())
+                }
+            }),
+            _ => Err(
+                "usage: ascii-orbit set KEY VALUE   (e.g. set speed 1.5, set camera_speed 0.5)"
+                    .into(),
+            ),
+        },
         Some("status") => cmd_status(),
         Some("privacy") => match a.get(1).map(String::as_str) {
             Some(m @ ("off" | "ips" | "full")) => config::set("privacy", m)
@@ -820,7 +836,110 @@ impl Scene {
             nebula: cfg.nebula,
             star_spin: self.orbit_t * 0.02,
             net: [net(snap.net_rx), net(snap.net_tx)],
+            objs: self.objects(s, g),
         }
+    }
+
+    /// Ships and defenders as 3D hulls. The sim flies them in screen space; here each one is
+    /// put back into the world on its pixel's ray, at the depth of the world it lives around
+    /// (with a per-ship offset), so they shrink with distance, pass behind planets and are
+    /// lit by the star.
+    fn objects(&self, s: &sim::Battle, g: &Geo) -> Vec<gfx::Obj> {
+        use cam::{add, mul, norm, sub};
+        let (c, w, v) = (&self.cam, &self.world, &s.view);
+        let pal = palette();
+        let depth = |p: cam::V3| c.project(p).map(|q| q.2);
+        let dp = depth(w.planet).unwrap_or(10.0);
+        let ds = depth(w.star).unwrap_or(dp);
+        let dg = depth(w.gate).unwrap_or(dp);
+        let cell = (gfx::CELL.1 * g.sc) as f32;
+        let place = |x: f32, y: f32, z: f32| {
+            let d = c.ray(x, y);
+            add(c.eye, mul(d, z / cam::dot(d, c.fwd).max(0.05)))
+        };
+        // a hull never shrinks below about one cell, so far ships still read
+        let rmin = |z: f32| z * cell * 0.6 / c.f;
+        let spread = |seed: u32| ((seed.wrapping_mul(2654435761) >> 8) % 1000) as f32 / 500.0 - 1.0;
+        let heading = |vx: f32, vy: f32, face: f32| {
+            if vx.abs() + vy.abs() < 4.0 {
+                mul(c.right, face.signum())
+            } else {
+                norm(sub(mul(c.right, vx), mul(c.up, vy)))
+            }
+        };
+        let a = s.alpha();
+        let lerp = |p: f32, q: f32| p + (q - p) * a;
+        let mut out = Vec::with_capacity(gfx::MAX_OBJS);
+        for (i, sh) in s.ships.iter().enumerate() {
+            if sh.dying > 0.0 || out.len() >= gfx::MAX_OBJS {
+                continue;
+            }
+            if sh.h.kind == Kind::Phantom && (s.t * 2.0 + sh.h.pid as f32).sin() > 0.3 {
+                continue; // stuck in I/O: it blinks out
+            }
+            let home = match sh.h.kind {
+                Kind::Hog if v.on_screen(v.star) => ds,
+                Kind::Intruder if v.on_screen(v.gate) => dg,
+                _ => dp,
+            };
+            let z = (home + 0.9 * spread(sh.h.pid)).max(1.0);
+            let (x, y) = (lerp(sh.px, sh.x), lerp(sh.py, sh.y));
+            let tier = sh.tier();
+            let r = [0.05f32, 0.065, 0.085, 0.11, 0.14][tier.min(4)].max(rmin(z));
+            let len = match sh.h.kind {
+                Kind::Hog => 2.2,
+                Kind::Leech => 1.4,
+                Kind::Miner => 1.7,
+                Kind::Intruder => 3.0,
+                Kind::Phantom => 1.3,
+                Kind::Zombie => 1.0,
+            };
+            let col = pal[draw::kind_pal(sh.h.kind) as usize];
+            let mut flags = 0.0;
+            if s.hover == Some(sim::Target::Ship(i)) {
+                flags += 1.0;
+            }
+            if sh.thrust > 0.15 || sh.warp > 0.0 {
+                flags += 2.0;
+            }
+            if sh.scout > 0.0 || sh.h.kind == Kind::Zombie {
+                flags += 4.0;
+            }
+            let hd = heading(sh.vx, sh.vy, sh.face);
+            let p = place(x, y, z);
+            out.push([
+                [p[0], p[1], p[2], r],
+                [hd[0], hd[1], hd[2], len],
+                [col[0], col[1], col[2], flags],
+            ]);
+        }
+        for (i, d) in s.defs.iter().enumerate() {
+            if out.len() >= gfx::MAX_OBJS {
+                break;
+            }
+            let home = if d.kind == sim::DefKind::Scheduler && v.on_screen(v.star) {
+                ds
+            } else {
+                dp
+            };
+            let z = (home + 0.8 * spread(i as u32 + 7)).max(1.0);
+            let (x, y) = (lerp(d.px, d.x), lerp(d.py, d.y));
+            let (r, len, col): (f32, f32, [f32; 3]) = match d.kind {
+                sim::DefKind::Reaper => (0.09, 1.2, pal[sim::P_DEF_HI as usize]),
+                sim::DefKind::SwapBarge => (0.07, 2.2, pal[sim::P_DEF as usize]),
+                sim::DefKind::Elevator => (0.05, 1.8, pal[sim::P_DEF as usize]),
+                sim::DefKind::Reclaimer => (0.04, 1.0, pal[sim::P_DEF as usize]),
+                _ => (0.055, 1.3, pal[sim::P_DEF_HI as usize]),
+            };
+            let hd = heading(d.vx, d.vy, 1.0);
+            let p = place(x, y, z);
+            out.push([
+                [p[0], p[1], p[2], r.max(rmin(z) * 0.8)],
+                [hd[0], hd[1], hd[2], len],
+                [col[0], col[1], col[2], 0.0],
+            ]);
+        }
+        out
     }
 
     /// World labels, the shot title card and the minimap for this frame.
@@ -900,22 +1019,55 @@ impl Scene {
             d.title = Some((self.rig.shot.title().to_string(), a));
             d.title_at = (g.c0.0, g.c0.1 + g.ph * 0.38);
         }
+        // ---- system map: top-down, star at the centre, 20 world units to the edge
+        const MAP_R: f32 = 20.0;
         let m = |p: cam::V3| {
             (
-                (p[0] / 18.0).clamp(-1.0, 1.0),
-                (p[2] / 18.0).clamp(-1.0, 1.0),
+                (p[0] / MAP_R).clamp(-1.0, 1.0),
+                (p[2] / MAP_R).clamp(-1.0, 1.0),
             )
         };
+        d.orrery_rings = vec![
+            (cam::PLANET_ORBIT / MAP_R, b'.'),
+            (cam::GATE_ORBIT / MAP_R, b'.'),
+            (16.0 / MAP_R, b':'),
+            (18.5 / MAP_R, b':'),
+        ];
+        // ships first (dim dots), worlds on top
+        for o in self.objects(s, g).iter().take(s.ships.len()) {
+            let (x, z) = m([o[0][0], o[0][1], o[0][2]]);
+            let col = o[2];
+            let pal = palette()
+                .iter()
+                .position(|p| *p == [col[0], col[1], col[2]])
+                .unwrap_or(sim::P_HUD as usize) as u8;
+            d.orrery.push((x, z, b'\'', pal));
+        }
+        for (i, mp) in w.moons.iter().enumerate() {
+            let (x, z) = m(*mp);
+            d.orrery
+                .push((x, z, if i == 0 { b'.' } else { b',' }, sim::P_MINER));
+        }
         for (p, gl, pal) in [
-            (w.star, b'*', sim::P_WARN),
-            (w.planet, b'o', sim::P_DEF_HI),
             (w.gate, b'@', sim::P_INTRUDER),
+            (w.planet, b'O', sim::P_DEF_HI),
+            (w.star, b'*', sim::P_WARN),
         ] {
             let (x, z) = m(p);
             d.orrery.push((x, z, gl, pal));
         }
         let (x, z) = m(c.eye);
         d.orrery_cam = Some((x, z, c.fwd[2].atan2(c.fwd[0])));
+        let (mode, focus) = match self.rig.mode {
+            cam::Mode::Director => ("DIRECTOR", self.rig.shot.title().to_string()),
+            cam::Mode::Manual => ("MANUAL", format!("{:?}", self.rig.focus).to_uppercase()),
+        };
+        d.orrery_caption = format!("{mode} . {focus}");
+        let fb = match self.rig.mode {
+            cam::Mode::Manual => self.rig.focus,
+            cam::Mode::Director => self.rig.focus_body(),
+        };
+        d.orrery_focus = (fb != cam::Body::System).then(|| m(w.pos(fb)));
         d
     }
 
@@ -977,6 +1129,7 @@ fn run(o: Opts) -> Result<(), String> {
     let mut overlay = vec![0u8; (g.cols * g.rows * 4) as usize];
     let brain = brain::Brain::load(Some(state_dir().join("brain.json")));
     let mut s = sim::Battle::new(o.seed.unwrap_or_else(|| std::process::id() as u64), brain);
+    s.hulls = true;
     // Sampling runs on its own thread: a slow statvfs (sleeping USB disk, dead network
     // mount) or a huge /proc scan must never freeze the animation.
     let priv_cell = Arc::new(AtomicU8::new(cfg.privacy as u8));
@@ -1239,6 +1392,7 @@ fn run(o: Opts) -> Result<(), String> {
         sc.cpu_stress += (cpu - sc.cpu_stress) * ease;
         (s.speed, s.console_full) = (cfg.speed, cfg.console_full);
         (sc.speed_mul, sc.spin_mul) = (cfg.speed, cfg.spin);
+        sc.rig.speed = cfg.camera_speed;
         // the director takes the camera back after 20 s without the user
         let idle_user = now.duration_since(user_at) > Duration::from_secs(20);
         if sc.rig.mode == cam::Mode::Manual && (idle_user || !cfg.manual) && cfg.director {
@@ -1370,6 +1524,7 @@ fn snap(o: Opts) -> Result<(), String> {
     let mut gx = gfx::Gfx::new(plat.gl())?;
     gx.alloc(g.cols, g.rows, g.sc);
     let mut s = sim::Battle::new(o.seed.unwrap_or(3), brain::Brain::default());
+    s.hulls = true;
     let snaps: Vec<feed::Snapshot> = match &o.replay {
         Some(p) => fs::read_to_string(p)
             .map_err(|e| format!("{p}: {e}"))?

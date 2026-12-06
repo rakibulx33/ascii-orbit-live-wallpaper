@@ -22,7 +22,8 @@ speed = 1.0         # animation pace 0.4 .. 2.0
 spin = 1.0          # planet spin 0 .. 2
 zoom_min = 0.25     # scroll-wheel zoom range: < 1 pulls back to the whole system
 zoom_max = 3.0      # > 1 flies in close
-camera = both       # both (director until you steer) | director | manual
+camera = director   # director (films on its own) | both (director until you steer) | manual
+camera_speed = 1.0  # how fast the director glides and cuts 0.25 .. 3
 labels = auto       # world labels: auto (near / hovered) | always | off
 orbit_lines = on    # faint orbits on the ecliptic
 nebula = 0.6        # deep-sky nebula haze 0 .. 1
@@ -61,6 +62,7 @@ pub struct Config {
     /// director allowed / user steering allowed
     pub director: bool,
     pub manual: bool,
+    pub camera_speed: f32,
     pub labels: Labels,
     pub orbit_lines: bool,
     pub nebula: f32,
@@ -117,7 +119,8 @@ fn parse_inner(text: &str) -> Config {
         spin: 1.0,
         zoom: (0.25, 3.0),
         director: true,
-        manual: true,
+        manual: false,
+        camera_speed: 1.0,
         labels: Labels::Auto,
         orbit_lines: true,
         nebula: 0.6,
@@ -168,9 +171,9 @@ fn apply(c: &mut Config, text: &str) {
             "zoom_max" => c.zoom.1 = f(1.0, 4.0).unwrap_or(c.zoom.1),
             "camera" => {
                 (c.director, c.manual) = match v {
-                    "director" => (true, false),
+                    "both" => (true, true),
                     "manual" => (false, true),
-                    _ => (true, true),
+                    _ => (true, false),
                 }
             }
             "labels" => {
@@ -182,6 +185,7 @@ fn apply(c: &mut Config, text: &str) {
             }
             "orbit_lines" => c.orbit_lines = on,
             "nebula" => c.nebula = f(0.0, 1.0).unwrap_or(c.nebula),
+            "camera_speed" => c.camera_speed = f(0.25, 3.0).unwrap_or(c.camera_speed),
             "shot_titles" => c.shot_titles = on,
             "color_drift" => {
                 c.drift = if on {
@@ -268,7 +272,10 @@ mod tests {
         let d = parse(DEFAULTS);
         assert_eq!(d.planet[0], hex("#8ff5d8").unwrap());
         assert_eq!((d.speed, d.spin, d.zoom), (1.0, 1.0, (0.25, 3.0)));
-        assert!(d.director && d.manual && d.orbit_lines && d.labels == Labels::Auto);
+        assert!(d.director && !d.manual && d.orbit_lines && d.labels == Labels::Auto);
+        assert_eq!(d.camera_speed, 1.0);
+        let b = parse("camera = both\ncamera_speed = 9");
+        assert!(b.director && b.manual && b.camera_speed == 3.0);
         assert_eq!(d.drift, Some(240.0));
         let c = parse(
             "console = full\nspeed = 9\nzoom_min = 0.1\ncolor_drift = on\ndrift_minutes = 10",

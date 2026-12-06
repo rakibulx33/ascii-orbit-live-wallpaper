@@ -39,6 +39,8 @@ uniform vec3 uBite[3];   // memory-ring bites: angle, half width, depth
 uniform vec3 uRing;      // mem used, cache, swap used (-1 = no swap)
 uniform float uCpu, uLoad, uProcs, uZomb, uOrbits, uNebula, uStarSpin;
 uniform vec2 uNet;       // rx, tx 0..1
+// ships and defenders as 3D hulls: 3 texels each (pos+radius, heading+length, rgb+flags)
+uniform sampler2D uObj; uniform int uObjN;
 uniform vec3 uPal[16];
 uniform vec3 uPlanetHi, uPlanetMid, uPlanetLo, uRingCol;
 uniform int uRamp[32]; uniform int uRampN;
@@ -313,6 +315,61 @@ void main(){
     }
   }
 
+  // ---- ships and defenders: lit 3D hulls, depth-sorted with the worlds -
+  for(int i=0;i<64;i++){
+    if(i >= uObjN) break;
+    vec4 A = texelFetch(uObj, ivec2(i,0), 0);
+    vec4 B = texelFetch(uObj, ivec2(i,1), 0);
+    vec3 oc = ro - A.xyz;
+    float rb = A.w*max(B.w, 2.3);
+    float bq = dot(oc, rd);
+    if(bq*bq - dot(oc,oc) + rb*rb < 0.) continue;          // bounding sphere miss
+    vec3 u = B.xyz;
+    vec3 v = normalize(cross(u, abs(u.y) < 0.9 ? vec3(0.,1.,0.) : vec3(1.,0.,0.)));
+    vec3 w = cross(u, v);
+    // hull = fuselage (long along the heading) + wings (wide, flat, set back), nearest wins
+    float ax = A.w*B.w, bx = A.w;
+    float th = 1e9; vec3 lp = vec3(0.); vec3 n = vec3(0.,0.,1.); bool wing = false;
+    for(int part=0; part<2; part++){
+      vec3 sz = part==0 ? vec3(ax, bx, bx) : vec3(ax*0.42, bx*2.3, bx*0.22);
+      vec3 cc = part==0 ? oc : oc + u*ax*0.25;
+      vec3 o2 = vec3(dot(cc,u)/sz.x, dot(cc,w)/sz.y, dot(cc,v)/sz.z);
+      vec3 d2 = vec3(dot(rd,u)/sz.x, dot(rd,w)/sz.y, dot(rd,v)/sz.z);
+      float qa = dot(d2,d2), qb = dot(o2,d2), qc = dot(o2,o2) - 1.;
+      float qh = qb*qb - qa*qc;
+      if(qh < 0.) continue;
+      float tp = (-qb - sqrt(qh))/qa;
+      if(tp > 0. && tp < th){
+        th = tp; lp = o2 + d2*tp; wing = part==1;
+        n = normalize(u*lp.x/sz.x + w*lp.y/sz.y + v*lp.z/sz.z);
+        if(wing) lp.x = lp.x*0.42 - 0.25;                    // back to fuselage units
+      }
+    }
+    if(th <= 0. || th >= best) continue;
+    best = th;
+    vec4 C = texelFetch(uObj, ivec2(i,2), 0);
+    int fl = int(C.w + 0.5);
+    vec3 hp = ro + rd*th;
+    float lit = sat(dot(n, normalize(uStarP - hp)));
+    float rim = pow(1. - sat(-dot(n, rd)), 2.);
+    float br = 0.20 + 0.85*lit + 0.45*rim;
+    if((fl & 1) != 0) br *= 1.35;                           // hovered
+    vec3 col = C.rgb*br;
+    const int HR[8] = int[8](14, 26, 29, 11, 10, 3, 5, 32);  // . : = + * # % @
+    glyph = HR[clamp(int(sat(br*0.8)*7.), 0, 7)];
+    // the plating: a dark seam along the hull
+    if(!wing && abs(lp.y) < 0.12 && lp.x > -0.5) { glyph = 61-32; col *= 0.7; }
+    if(wing) { glyph = (abs(lp.y) > 0.6 ? 45 : 61) - 32; col *= 0.85; }
+    // engines at the back burn while the ship accelerates
+    if((fl & 2) != 0 && !wing && lp.x < -0.62){
+      float f = 0.65 + 0.35*sin(t*31. + float(i)*1.7);
+      col = mix(col, vec3(1.0,0.70,0.35)*1.6*f, smoothstep(-0.62, -0.92, lp.x));
+      glyph = 42-32;
+    }
+    if((fl & 4) != 0) col *= 0.45;                          // derelict / scout: dim
+    rgb = col*uFade;
+  }
+
   // ---- the wormhole gate: network -------------------------------------
   float tg = plane(ro, rd, uGateP, uGateN);
   if(tg < best){
@@ -510,6 +567,12 @@ pub const ATLAS_1X: &[u8] = include_bytes!("../assets/atlas_1x.r8");
 pub const ATLAS_2X: &[u8] = include_bytes!("../assets/atlas_2x.r8");
 pub const RAMP: &str = include_str!("../assets/ramp.txt");
 pub const CELL: (i32, i32) = (10, 18);
+/// Most hulls (ships + defenders) the scene draws in 3D.
+pub const MAX_OBJS: usize = 64;
+
+/// One 3D hull: centre + radius, heading (unit) + length factor, rgb + flags
+/// (1 hovered, 2 engines lit, 4 dim).
+pub type Obj = [[f32; 4]; 3];
 /// Surface pattern painted on the spinning planet (symbols only, max 12 glyphs).
 const WORD: &str = ".:+*~=o-^%#;";
 
@@ -568,6 +631,7 @@ pub struct Frame {
     pub nebula: f32,
     pub star_spin: f32,
     pub net: [f32; 2],
+    pub objs: Vec<Obj>,
 }
 
 pub struct Gfx {
@@ -581,6 +645,8 @@ pub struct Gfx {
     atlas: Option<glow::Texture>,
     cells: Option<glow::Texture>,
     bloom: Option<glow::Texture>,
+    /// ship/defender hulls: 64 x 3 RGBA32F
+    objs: Option<glow::Texture>,
     over: Option<glow::Texture>,
     /// uniform locations, looked up once from the shader source
     sl: HashMap<&'static str, glow::UniformLocation>,
@@ -596,6 +662,12 @@ pub struct Gfx {
     qi: usize,
     /// GPU time measured since the last `take_gpu_ms` (sum ms, frames)
     gpu: (f32, u32),
+}
+
+/// f32 slice as bytes, for texture uploads.
+fn bytemuck_f32(d: &[f32]) -> &[u8] {
+    // SAFETY: f32 has no padding or invalid bit patterns; the byte view lives as long as `d`.
+    unsafe { std::slice::from_raw_parts(d.as_ptr() as *const u8, std::mem::size_of_val(d)) }
 }
 
 /// Every `uniform` declared in `src`, by name.
@@ -677,6 +749,7 @@ impl Gfx {
             atlas: None,
             cells: None,
             bloom: None,
+            objs: None,
             over: None,
             sl,
             cl,
@@ -743,6 +816,7 @@ impl Gfx {
                 self.cells.take(),
                 self.over.take(),
                 self.bloom.take(),
+                self.objs.take(),
             ]
             .into_iter()
             .flatten()
@@ -779,6 +853,15 @@ impl Gfx {
             glow::FLOAT,
             None,
             (glow::LINEAR, glow::LINEAR),
+        ));
+        self.objs = Some(self.tex(
+            glow::RGBA32F,
+            MAX_OBJS as i32,
+            3,
+            glow::RGBA,
+            glow::FLOAT,
+            None,
+            (glow::NEAREST, glow::NEAREST),
         ));
         let zero = vec![0u8; (cols * rows * 4) as usize];
         self.over = Some(self.tex(
@@ -932,6 +1015,30 @@ impl Gfx {
             f1("uNebula", f.nebula);
             f1("uStarSpin", f.star_spin);
             gl.uniform_2_f32(at("uNet"), f.net[0], f.net[1]);
+            // hulls -> a 64 x 3 float texture on unit 3 (row 0 pos, row 1 heading, row 2 colour)
+            let n = f.objs.len().min(MAX_OBJS);
+            let mut data = [0f32; MAX_OBJS * 3 * 4];
+            for (i, o) in f.objs.iter().take(n).enumerate() {
+                for (row, v) in o.iter().enumerate() {
+                    data[(row * MAX_OBJS + i) * 4..][..4].copy_from_slice(v);
+                }
+            }
+            gl.active_texture(glow::TEXTURE3);
+            gl.bind_texture(glow::TEXTURE_2D, self.objs);
+            gl.tex_sub_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                0,
+                0,
+                MAX_OBJS as i32,
+                3,
+                glow::RGBA,
+                glow::FLOAT,
+                glow::PixelUnpackData::Slice(Some(bytemuck_f32(&data))),
+            );
+            gl.active_texture(glow::TEXTURE0);
+            gl.uniform_1_i32(at("uObj"), 3);
+            gl.uniform_1_i32(at("uObjN"), n as i32);
             // planet (projected) + life
             gl.uniform_2_f32(at("uC"), f.c.0, f.c.1);
             f1("uR", f.r);

@@ -191,7 +191,6 @@ impl Cam {
     }
 
     /// Ray through screen px (unit direction).
-    #[cfg(test)]
     pub fn ray(&self, x: f32, y: f32) -> V3 {
         norm(add(
             mul(self.fwd, self.f),
@@ -355,6 +354,8 @@ pub struct Rig {
     moon: usize,
     /// position in the world-by-world tour
     seq: usize,
+    /// director pace (config camera_speed): drift, glides and how long each shot lasts
+    pub speed: f32,
 }
 
 impl Rig {
@@ -383,6 +384,7 @@ impl Rig {
             since_cut: 99.0,
             moon: 0,
             seq: 0,
+            speed: 1.0,
         }
     }
 
@@ -444,7 +446,7 @@ impl Rig {
     /// Advance the rig. `user`: pointer (-1..1, -1..1) while the user steers;
     /// `zoom`: user zoom multiplier (1 = shot default, <1 = closer); `pace`: <1 when idle/battery.
     pub fn step(&mut self, dt: f32, w: &World, user: Option<(f32, f32)>, zoom: f32, pace: f32) {
-        self.shot_t += dt;
+        self.shot_t += dt * self.speed;
         self.since_cut += dt;
         let (body, pitch, dist, drift) = match self.mode {
             Mode::Director => {
@@ -490,11 +492,15 @@ impl Rig {
                     (Body::Planet, _) => ring_pitch(w.axis, yaw, pitch, 0.30, false),
                     _ => pitch,
                 };
-                (yaw, pitch, 0.55)
+                (yaw, pitch, 0.55 * self.speed)
             }
         };
         let yaw_goal = self.yaw.x + wrap(yaw_goal - self.yaw.x);
-        let w_t = if self.mode == Mode::Manual { 2.4 } else { 0.7 };
+        let w_t = if self.mode == Mode::Manual {
+            2.4
+        } else {
+            0.7 * self.speed
+        };
         self.tx.step(goal[0], w_t, dt);
         self.ty.step(goal[1], w_t, dt);
         self.tz.step(goal[2], w_t, dt);
@@ -520,6 +526,14 @@ impl Rig {
         self.focus = b;
         self.mode = Mode::Manual;
         self.mdist = None;
+    }
+
+    /// The world the current director shot is about.
+    pub fn focus_body(&self) -> Body {
+        match self.shot.frame().0 {
+            Body::Moon(_) => Body::Moon(self.moon),
+            b => b,
+        }
     }
 
     /// Director-only click: cut to the shot about that world (the user never steers).

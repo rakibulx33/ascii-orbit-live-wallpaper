@@ -6,6 +6,8 @@ use crate::feed::{Kind, TIER_NAMES};
 use crate::sim::*;
 
 pub const F_BLANK: u8 = 1;
+/// Rows of the top-right system map.
+const MAP_H: i32 = 15;
 const RAMP: &[u8] = b" .:-=+*#%@";
 
 pub struct Canvas<'a> {
@@ -271,7 +273,7 @@ fn art(kind: Kind, tier: usize) -> &'static [&'static str] {
     }
 }
 
-fn kind_pal(k: Kind) -> u8 {
+pub fn kind_pal(k: Kind) -> u8 {
     match k {
         Kind::Hog => P_HOG,
         Kind::Leech => P_LEECH,
@@ -438,9 +440,9 @@ impl Battle {
             cv.put(x - dx / sp * back, y - dy / sp * back, g, s.pal, 0.35);
             cv.put(x, y, g, s.pal, 0.9);
         }
-        // ---- defenders (hidden behind the planet)
+        // ---- defenders (hidden behind the planet); drawn as 3D hulls by the scene instead
         for d in &self.defs {
-            if v.occluded(d.x, d.y, d.z) {
+            if self.hulls || v.occluded(d.x, d.y, d.z) {
                 continue;
             }
             let (dx, dy) = at(d.px, d.py, d.x, d.y);
@@ -471,13 +473,15 @@ impl Battle {
                 // deep space: a small dim planet, measured before it launches ships
                 let p = (1.0 - s.scout / crate::sim::SCOUT).clamp(0.0, 1.0);
                 let pal = kind_pal(s.h.kind);
-                cv.label(
-                    x,
-                    y,
-                    if p > 0.66 { "(O)" } else { "(o)" },
-                    pal,
-                    0.2 + 0.35 * p,
-                );
+                if !self.hulls {
+                    cv.label(
+                        x,
+                        y,
+                        if p > 0.66 { "(O)" } else { "(o)" },
+                        pal,
+                        0.2 + 0.35 * p,
+                    );
+                }
                 cv.put(x, y - v.ch * 1.2, b'?', pal, 0.25 + 0.3 * p);
                 continue;
             }
@@ -509,7 +513,9 @@ impl Battle {
                 b = 1.0;
             }
             streak(&mut cv, v, s, (x, y), pal, b, t);
-            cv.sprite(x, y, art(s.h.kind, tier), pal, b, s.face < 0.0);
+            if !self.hulls {
+                cv.sprite(x, y, art(s.h.kind, tier), pal, b, s.face < 0.0);
+            }
             if s.warp > 0.0 {
                 cv.label(x, y, "-*-", P_DEF_HI, s.warp / 1.2);
             }
@@ -613,37 +619,133 @@ impl Battle {
             cv.text(c, r, &format!("<>  {txt}"), P_HUD, 0.9 * a, true);
             cv.text(c, r + 1, &rule, P_HUD_DIM, 0.35 * a, false);
         }
-        if hud && self.console_full && !d.orrery.is_empty() {
-            // top-down map of the system in the console's corner
-            let (w, h) = (23i32, 11i32);
-            let c0 = (v.hud.0 / v.cw) as i32 + 2;
-            let r0 = ((v.hud.1 + v.hud.3) / v.ch) as i32 - h - 2;
-            let at = |x: f32, z: f32| {
-                (
-                    c0 + ((x * 0.5 + 0.5) * (w - 1) as f32).round() as i32,
-                    r0 + ((z * 0.5 + 0.5) * (h - 1) as f32).round() as i32,
-                )
+        if hud && !d.orrery.is_empty() {
+            self.system_map(cv);
+        }
+    }
+
+    /// Rows the system map takes at the top of the HUD column (0 when there is none).
+    fn map_rows(&self) -> i32 {
+        if self.deco.orrery.is_empty() {
+            0
+        } else {
+            MAP_H + 1
+        }
+    }
+
+    /// Top-right system map: a framed, transparent top-down view of the real system.
+    /// Orbits and belt, star, planet, moons, gate, every ship as a dot in its kind's
+    /// colour, the camera with its field-of-view cone, a legend and what is being filmed.
+    fn system_map(&self, cv: &mut Canvas) {
+        use std::f32::consts::{PI, TAU};
+        let d = &self.deco;
+        let v = &self.view;
+        let c0 = (v.hud.0 / v.cw) as i32;
+        let r0 = (v.hud.1 / v.ch) as i32;
+        let w = ((v.hud.2 / v.cw) as i32).clamp(30, 44);
+        let dim = 0.4;
+        // frame: corners, a title notch and the caption in the bottom edge
+        let edge = |cv: &mut Canvas, r: i32, ch: u8| {
+            for i in 1..w - 1 {
+                cv.cell(c0 + i, r, ch, P_HUD_DIM, dim * 0.7);
+            }
+        };
+        edge(cv, r0, b'-');
+        edge(cv, r0 + MAP_H - 1, b'-');
+        for r in 1..MAP_H - 1 {
+            cv.cell(c0, r0 + r, b'|', P_HUD_DIM, dim * 0.6);
+            cv.cell(c0 + w - 1, r0 + r, b'|', P_HUD_DIM, dim * 0.6);
+        }
+        for (dc, dr) in [(0, 0), (w - 1, 0), (0, MAP_H - 1), (w - 1, MAP_H - 1)] {
+            cv.cell(c0 + dc, r0 + dr, b'+', P_HUD, 0.8);
+        }
+        cv.text(c0 + 2, r0, " SYSTEM MAP ", P_HUD, 0.9, true);
+        let cap = format!(" {} ", trim(&d.orrery_caption, (w - 6) as usize));
+        cv.text(
+            c0 + w - 2 - cap.len() as i32,
+            r0 + MAP_H - 1,
+            &cap,
+            P_DEF_HI,
+            0.75,
+            true,
+        );
+        // map area: left part of the panel; cells are taller than wide, so x is stretched
+        let lw = 10; // legend column width
+        let (mw, mh) = (w - 2 - lw, MAP_H - 2);
+        let (mc, mr) = (c0 + 1 + mw / 2, r0 + 1 + mh / 2);
+        let ry = (mh / 2) as f32 - 0.3;
+        let rx = (ry * v.ch / v.cw).min((mw / 2) as f32 - 0.5);
+        let at = |x: f32, z: f32| (mc + (x * rx).round() as i32, mr + (z * ry).round() as i32);
+        let inside = |(c, r): (i32, i32)| c > c0 && c < c0 + 1 + mw && r > r0 && r < r0 + MAP_H - 1;
+        // orbits and belt edges
+        for &(rr, g) in &d.orrery_rings {
+            let n = (rr * 64.0) as i32 + 12;
+            for k in 0..n {
+                let a = k as f32 / n as f32 * TAU;
+                let p = at(a.cos() * rr, a.sin() * rr);
+                // orbits read as lines, the belt as scattered rock
+                if inside(p) && (g != b':' || k % 4 == 0) {
+                    cv.cell(p.0, p.1, g, P_HUD_DIM, if g == b':' { 0.22 } else { 0.5 });
+                }
+            }
+        }
+        // camera field of view: two dotted edges from the eye
+        if let Some((x, z, hd)) = d.orrery_cam {
+            let half = 0.55;
+            for side in [-1.0f32, 1.0] {
+                let a = hd + side * half;
+                for k in 1..7 {
+                    let f = k as f32 * 0.06;
+                    let p = at(x + a.cos() * f, z + a.sin() * f);
+                    if inside(p) {
+                        cv.cell(p.0, p.1, b'.', P_DEF_HI, 0.45 - 0.05 * k as f32);
+                    }
+                }
+            }
+        }
+        for &(x, z, g, p) in &d.orrery {
+            let q = at(x, z);
+            if inside(q) {
+                cv.cell(q.0, q.1, g, p, if g == b'\'' { 0.85 } else { 1.0 });
+            }
+        }
+        if let Some((x, z)) = d.orrery_focus {
+            let q = at(x, z);
+            if inside((q.0 - 1, q.1)) && inside((q.0 + 1, q.1)) {
+                cv.cell(q.0 - 1, q.1, b'[', P_HUD, 0.9);
+                cv.cell(q.0 + 1, q.1, b']', P_HUD, 0.9);
+            }
+        }
+        if let Some((x, z, hd)) = d.orrery_cam {
+            let q = at(x, z);
+            let g = match (((hd + PI) / (PI / 2.0)).round() as i32).rem_euclid(4) {
+                0 => b'<',
+                1 => b'^',
+                2 => b'>',
+                _ => b'v',
             };
-            for k in 0..48 {
-                let a = k as f32 / 48.0 * std::f32::consts::TAU;
-                let (c, r) = at(a.cos() * 0.5, a.sin() * 0.5);
-                cv.cell(c, r, b'.', P_HUD_DIM, 0.3);
+            if inside(q) {
+                cv.cell(q.0, q.1, g, P_DEF_HI, 1.0);
             }
-            for &(x, z, g, p) in &d.orrery {
-                let (c, r) = at(x, z);
-                cv.cell(c, r, g, p, 0.9);
+        }
+        // legend: what each mark is
+        let lc = c0 + w - 1 - lw;
+        let live = self.ships.iter().filter(|s| s.live()).count();
+        let rows: [(u8, String, u8); 6] = [
+            (b'*', "CPU".into(), P_WARN),
+            (b'O', "RAM".into(), P_DEF_HI),
+            (b'.', "DISK".into(), P_MINER),
+            (b'@', "NET".into(), P_INTRUDER),
+            (b'\'', format!("SHIPS {live}"), P_HOG),
+            (b'v', "CAMERA".into(), P_DEF_HI),
+        ];
+        for (k, (g, txt, pal)) in rows.iter().enumerate() {
+            let r = r0 + 2 + k as i32;
+            if r >= r0 + MAP_H - 1 {
+                break;
             }
-            if let Some((x, z, hd)) = d.orrery_cam {
-                let (c, r) = at(x, z);
-                let g = match ((hd / std::f32::consts::FRAC_PI_2).round() as i32).rem_euclid(4) {
-                    0 => b'>',
-                    1 => b'v',
-                    2 => b'<',
-                    _ => b'^',
-                };
-                cv.cell(c, r, g, P_DEF_HI, 1.0);
-            }
-            cv.text(c0, r0 + h, "system", P_HUD_DIM, 0.5, false);
+            cv.cell(lc, r, *g, *pal, 1.0);
+            cv.text(lc + 2, r, txt, P_HUD_DIM, 0.7, false);
         }
     }
 
@@ -663,7 +765,7 @@ impl Battle {
     fn console(&self, cv: &mut Canvas) {
         let v = &self.view;
         let c = (v.hud.0 / v.cw) as i32;
-        let r = (v.hud.1 / v.ch) as i32;
+        let r = (v.hud.1 / v.ch) as i32 + self.map_rows();
         let w = (v.hud.2 / v.cw) as usize;
         let head = if self.phase == Phase::War {
             let d = self.t - self.war.t0;
@@ -726,14 +828,12 @@ impl Battle {
         let v = &self.view;
         let s = &self.snap;
         let c = (v.hud.0 / v.cw) as i32;
-        let mut r = (v.hud.1 / v.ch) as i32;
+        let mut r = (v.hud.1 / v.ch) as i32 + self.map_rows();
         let w = (v.hud.2 / v.cw) as usize;
         let mut line = |cv: &mut Canvas, txt: &str, pal: u8, b: f32| {
-            let mut t: String = txt.chars().take(w).collect();
-            while t.len() < w {
-                t.push(' ');
-            }
-            cv.text(c, r, &t, pal, b, true);
+            // transparent: the scene stays visible behind the status text
+            let t: String = txt.chars().take(w).collect();
+            cv.text(c, r, &t, pal, b, false);
             r += 1;
         };
         let gb = |x: u64| bytes(x);
@@ -886,10 +986,9 @@ impl Battle {
                 ("PHANTOM=stuck", P_PHANTOM),
             ],
         ] {
-            cv.text(c, r, &" ".repeat(w), P_HUD, 0.0, true);
             let mut x = c;
             for (txt, pal) in row {
-                cv.text(x, r, txt, pal, 0.8, true);
+                cv.text(x, r, txt, pal, 0.8, false);
                 x += txt.len() as i32 + 2;
             }
             r += 1;
