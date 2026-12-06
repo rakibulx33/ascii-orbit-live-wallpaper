@@ -797,6 +797,10 @@ fn run(o: Opts) -> Result<(), String> {
     let mut cost = [0f32; 3]; // sample, sim+stamp, render+swap (ms, per stats window)
     let mut was_paused = false;
     let mut first = true;
+    // hitch telemetry per stats window: late frames, worst frame gap, worst swap
+    let mut hitches = 0u32;
+    let mut max_gap = Duration::ZERO;
+    let mut max_swap = Duration::ZERO;
 
     while !QUIT.load(Ordering::Relaxed) {
         if RELOAD.swap(false, Ordering::Relaxed) {
@@ -844,7 +848,8 @@ fn run(o: Opts) -> Result<(), String> {
             f
         };
         // ---- wait for the next frame, a sample, or any input
-        let mut deadline = now + Duration::from_secs(30);
+        // paused: wake every 10 s so the broker can re-ask the shell state
+        let mut deadline = now + Duration::from_secs(if paused { 10 } else { 30 });
         if fps > 0.0 {
             deadline = deadline.min(next_frame);
         }
@@ -860,9 +865,11 @@ fn run(o: Opts) -> Result<(), String> {
                 revents: 0,
             });
         }
+        // round up: a floor would poll(0) and busy-spin through the last millisecond
         let ms = deadline
             .saturating_duration_since(now)
-            .as_millis()
+            .as_micros()
+            .div_ceil(1000)
             .min(30_000) as i32;
         // SAFETY: fds is a valid pollfd array for the duration of the call.
         unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
@@ -903,15 +910,26 @@ fn run(o: Opts) -> Result<(), String> {
         if paused {
             continue;
         }
-        // ---- live data, once per second
-        while let Ok(snap) = rx.try_recv() {
+        // ---- live data, once per second (only the newest: stale ones after a pause are skipped)
+        if let Some(snap) = rx.try_iter().last() {
             s.feed(snap);
         }
         cost[0] += sample_us.swap(0, Ordering::Relaxed) as f32 / 1e3;
         if fps <= 0.0 || now < next_frame {
             continue;
         }
-        next_frame = now + Duration::from_secs_f32(1.0 / fps);
+        // fixed cadence: add the period instead of restarting from `now` (that drifts),
+        // but never try to catch up on frames already missed
+        let period = Duration::from_secs_f32(1.0 / fps);
+        next_frame += period;
+        if next_frame < now {
+            next_frame = now + period;
+        }
+        let gap = now.duration_since(last_frame);
+        if !first && gap > period * 2 && gap < Duration::from_secs(5) {
+            hitches += 1;
+        }
+        max_gap = max_gap.max(gap.min(Duration::from_secs(5)));
         // ---- frame
         let dt = now.duration_since(last_frame).as_secs_f32().min(0.1);
         last_frame = now;
@@ -975,7 +993,9 @@ fn run(o: Opts) -> Result<(), String> {
         let f = sc.frame(&s, c, &g, &cfg, upload, !broker.on_battery);
         let t_gl = Instant::now();
         gx.render(&f, &overlay, plat.size.0, plat.size.1);
+        let t_swap = Instant::now();
         plat.swap();
+        max_swap = max_swap.max(t_swap.elapsed());
         cost[2] += t_gl.elapsed().as_secs_f32() * 1e3;
         first = false;
         frames += 1;
@@ -988,7 +1008,9 @@ fn run(o: Opts) -> Result<(), String> {
                 per(cost[1], frames as f32),
                 per(cost[2], frames as f32),
             ];
-            write_stats(&s, &broker, &mice, frames as f32 / span, fps, ms);
+            let hitch = (hitches, max_gap, max_swap);
+            write_stats(&s, &broker, &mice, frames as f32 / span, fps, ms, hitch);
+            (hitches, max_gap, max_swap) = (0, Duration::ZERO, Duration::ZERO);
             frames = 0;
             cost = [0.0; 3];
         }
@@ -1023,11 +1045,15 @@ fn write_stats(
     fps: f32,
     target: f32,
     ms: [f32; 3],
+    hitch: (u32, Duration, Duration),
 ) {
     let j = serde_json::json!({
         "ms_sample_per_s": ms[0],
         "ms_sim_per_frame": ms[1],
         "ms_gl_per_frame": ms[2],
+        "hitches": hitch.0,
+        "max_gap_ms": (hitch.1.as_secs_f32() * 1e4).round() / 10.0,
+        "max_swap_ms": (hitch.2.as_secs_f32() * 1e4).round() / 10.0,
         "pid": std::process::id(),
         "fps": (fps * 10.0).round() / 10.0,
         "target_fps": target,

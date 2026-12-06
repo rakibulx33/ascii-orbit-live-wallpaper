@@ -1056,7 +1056,8 @@ impl Battle {
     }
 
     pub fn step(&mut self, dt: f32) -> u32 {
-        self.acc = (self.acc + dt * self.speed).min(0.35);
+        // after a stall the sim slows down rather than jumping several ticks at once
+        self.acc = (self.acc + dt * self.speed).min(0.1);
         let mut n = 0;
         while self.acc >= TICK {
             self.acc -= TICK;
