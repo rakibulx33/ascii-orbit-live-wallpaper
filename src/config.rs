@@ -2,6 +2,7 @@
 //! Written with defaults on first run; re-read on SIGHUP.
 
 use crate::feed::Privacy;
+use crate::panels::Place;
 use std::fs;
 use std::path::PathBuf;
 
@@ -18,6 +19,14 @@ privacy = off       # off | ips (mask remote IPs) | full (also hide other users'
 monitors = all      # all | primary
 clicks = on         # click the desktop for a shockwave (needs the input group)
 console = mini      # status panel: off | mini | full
+# panel spots: top-left | top-right | bottom-left | bottom-right
+map_corner = top-left
+console_corner = top-right
+report_corner = bottom-left
+# screen 1 is the left-most; auto = the outer screen on the corner's side
+map_screen = auto
+console_screen = auto
+report_screen = auto
 speed = 1.0         # animation pace 0.4 .. 2.0
 spin = 1.0          # planet spin 0 .. 2
 zoom_min = 0.25     # scroll-wheel zoom range: < 1 pulls back to the whole system
@@ -56,6 +65,8 @@ pub struct Config {
     pub primary_only: bool,
     pub clicks: bool,
     pub console_full: bool,
+    /// system map, status console, war report
+    pub places: [Place; 3],
     pub speed: f32,
     pub spin: f32,
     pub zoom: (f32, f32),
@@ -115,6 +126,7 @@ fn parse_inner(text: &str) -> Config {
         primary_only: false,
         clicks: true,
         console_full: false,
+        places: [0, 1, 2].map(|corner| Place { corner, screen: 0 }),
         speed: 1.0,
         spin: 1.0,
         zoom: (0.25, 3.0),
@@ -165,6 +177,12 @@ fn apply(c: &mut Config, text: &str) {
                 c.hud = v != "off";
                 c.console_full = v == "full";
             }
+            "map_corner" => set_corner(&mut c.places[0], v),
+            "console_corner" => set_corner(&mut c.places[1], v),
+            "report_corner" => set_corner(&mut c.places[2], v),
+            "map_screen" => c.places[0].screen = v.parse().unwrap_or(0),
+            "console_screen" => c.places[1].screen = v.parse().unwrap_or(0),
+            "report_screen" => c.places[2].screen = v.parse().unwrap_or(0),
             "speed" => c.speed = f(0.4, 2.0).unwrap_or(c.speed),
             "spin" => c.spin = f(0.0, 2.0).unwrap_or(c.spin),
             "zoom_min" => c.zoom.0 = f(0.15, 1.0).unwrap_or(c.zoom.0),
@@ -214,6 +232,14 @@ fn apply(c: &mut Config, text: &str) {
             "ring" => c.ring = hex(v).unwrap_or(c.ring),
             _ => {}
         }
+    }
+}
+
+const CORNERS: [&str; 4] = ["top-left", "top-right", "bottom-left", "bottom-right"];
+
+fn set_corner(p: &mut Place, v: &str) {
+    if let Some(i) = CORNERS.iter().position(|c| *c == v) {
+        p.corner = i as u8;
     }
 }
 
@@ -286,6 +312,9 @@ mod tests {
         assert_eq!(c.drift, Some(600.0));
         assert_eq!(parse("color_drift = off").drift, None);
         assert!(!parse("console = off").hud);
+        let p = parse("map_corner = bottom-right\nmap_screen = 2\nconsole_corner = nope");
+        assert_eq!((p.places[0].corner, p.places[0].screen), (3, 2));
+        assert_eq!((p.places[1].corner, p.places[1].screen), (1, 0));
         assert!(parse("hud = on").hud, "old key still works");
     }
 }

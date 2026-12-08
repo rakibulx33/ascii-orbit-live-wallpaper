@@ -15,7 +15,10 @@ import sys
 DEFAULTS = {
     "fps": "30", "idle_fps": "15", "battery_fps": "12",
     "intensity": "0.6", "bloom": "0.3", "cursor": "0.4",
-    "console": "mini", "privacy": "off", "monitors": "all", "clicks": "on",
+    "console": "mini",
+    "map_corner": "top-left", "console_corner": "top-right", "report_corner": "bottom-left",
+    "map_screen": "auto", "console_screen": "auto", "report_screen": "auto",
+    "privacy": "off", "monitors": "all", "clicks": "on",
     "speed": "1.0", "spin": "1.0", "zoom_min": "0.25", "zoom_max": "3.0",
     "camera": "director", "camera_speed": "1.0", "labels": "auto", "orbit_lines": "on", "nebula": "0.6", "shot_titles": "on",
     "color_drift": "on", "drift_minutes": "4",
@@ -456,9 +459,18 @@ def main():
             d = self.group("Displays")
             self.combo(d, "monitors", "Show on", "Which screens get the wallpaper",
                        [("all", "All monitors"), ("primary", "Primary monitor only")])
-            self.combo(d, "console", "Status panel", "Small system panel on the right-most screen",
+            self.combo(d, "console", "Status panel", "Small system panel",
                        [("off", "Off"), ("mini", "Compact"), ("full", "Full")])
-            return self.page(s, f, d)
+            n = self.group("Panel positions", "Panels stay where you put them. Panels sharing a corner stack.")
+            corners = [("top-left", "Top left"), ("top-right", "Top right"),
+                       ("bottom-left", "Bottom left"), ("bottom-right", "Bottom right")]
+            screens = [("auto", "Auto")] + [(str(i), f"Screen {i}") for i in
+                                            range(1, Gdk.Display.get_default().get_monitors().get_n_items() + 1)]
+            for key, title in (("map", "System map"), ("console", "Status panel"), ("report", "War report")):
+                self.combo(n, f"{key}_corner", title, "Corner", corners)
+                if len(screens) > 2:
+                    self.combo(n, f"{key}_screen", f"{title} screen", "Screen 1 is the left-most", screens)
+            return self.page(s, f, d, n)
 
         def page_priv(self):
             p = self.group("Privacy", "Useful when sharing your screen. Nothing ever leaves this computer.")

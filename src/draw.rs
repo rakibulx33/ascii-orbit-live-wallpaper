@@ -10,7 +10,7 @@ pub const F_BLANK: u8 = 1;
 pub const F_DIM: u8 = 2;
 /// Flag bit 2: lightly dim the scene under this cell (glass behind status text).
 pub const F_GLASS: u8 = 4;
-/// Rows of the top-right system map.
+/// Rows of the system map.
 pub const MAP_H: i32 = 15;
 const RAMP: &[u8] = b" .:-=+*#%@";
 
@@ -20,8 +20,6 @@ pub struct Canvas<'a> {
     pub rows: usize,
     pub cw: f32,
     pub ch: f32,
-    /// opacity of everything drawn next (panels fade while they move)
-    pub gain: f32,
 }
 
 impl Canvas<'_> {
@@ -37,38 +35,23 @@ impl Canvas<'_> {
         let i = (r as usize * self.cols + c as usize) * 4;
         self.buf[i] = ch - 32;
         self.buf[i + 1] = pal;
-        self.buf[i + 2] = ((bright * self.gain).clamp(0.0, 1.0) * 255.0) as u8;
+        self.buf[i + 2] = (bright.clamp(0.0, 1.0) * 255.0) as u8;
     }
     pub fn blank(&mut self, c: i32, r: i32) {
-        if self.gain > 0.5
-            && c >= 0
-            && r >= 0
-            && (c as usize) < self.cols
-            && (r as usize) < self.rows
-        {
+        if c >= 0 && r >= 0 && (c as usize) < self.cols && (r as usize) < self.rows {
             let i = (r as usize * self.cols + c as usize) * 4;
             self.buf[i] = 0;
             self.buf[i + 3] |= F_BLANK;
         }
     }
     pub fn dim(&mut self, c: i32, r: i32) {
-        if self.gain > 0.3
-            && c >= 0
-            && r >= 0
-            && (c as usize) < self.cols
-            && (r as usize) < self.rows
-        {
+        if c >= 0 && r >= 0 && (c as usize) < self.cols && (r as usize) < self.rows {
             let i = (r as usize * self.cols + c as usize) * 4;
             self.buf[i + 3] |= F_DIM;
         }
     }
     pub fn glass(&mut self, c: i32, r: i32) {
-        if self.gain > 0.3
-            && c >= 0
-            && r >= 0
-            && (c as usize) < self.cols
-            && (r as usize) < self.rows
-        {
+        if c >= 0 && r >= 0 && (c as usize) < self.cols && (r as usize) < self.rows {
             let i = (r as usize * self.cols + c as usize) * 4;
             self.buf[i + 3] |= F_GLASS;
         }
@@ -365,7 +348,6 @@ impl Battle {
             rows: v.rows,
             cw: v.cw,
             ch: v.ch,
-            gain: 1.0,
         };
         if self.phase == Phase::Assemble && self.tp < 6.0 {
             return;
@@ -600,8 +582,8 @@ impl Battle {
         // boxes (col, row, w, h in cells) that labels must stay clear of: the panels, then
         // every label already placed
         let mut used: Vec<(i32, i32, i32, i32)> = Vec::new();
-        for (k, p) in v.panels.iter().enumerate() {
-            if p.2 > 0.0 && v.panel_alpha[k] > 0.2 {
+        for p in &v.panels {
+            if p.2 > 0.0 {
                 used.push((
                     (p.0 / v.cw) as i32 - 1,
                     (p.1 / v.ch) as i32 - 1,
@@ -749,10 +731,9 @@ impl Battle {
         let c0 = (v.panels[0].0 / v.cw).round() as i32;
         let r0 = (v.panels[0].1 / v.ch).round() as i32;
         let w = ((v.panels[0].2 / v.cw).round() as i32).clamp(24, 60);
-        if v.panels[0].2 <= 0.0 || v.panel_alpha[0] < 0.02 {
+        if v.panels[0].2 <= 0.0 {
             return;
         }
-        cv.gain = v.panel_alpha[0];
         let dim = 0.4;
         // smoked glass: the scene shows through the panel, dimmed, so the map reads
         for r in 0..MAP_H {
@@ -863,7 +844,6 @@ impl Battle {
             cv.cell(lc, r, *g, *pal, 1.0);
             cv.text(lc + 2, r, txt, P_HUD_DIM, 0.7, false);
         }
-        cv.gain = 1.0;
     }
 
     /// Status: a few quiet lines like a ship console; full telemetry while hovered.
@@ -877,7 +857,6 @@ impl Battle {
         } else {
             self.console(cv);
         }
-        cv.gain = 1.0;
     }
 
     fn console(&self, cv: &mut Canvas) {
@@ -885,7 +864,6 @@ impl Battle {
         let c = (v.hud.0 / v.cw).round() as i32;
         let r = (v.hud.1 / v.ch).round() as i32;
         let w = (v.hud.2 / v.cw).round() as usize;
-        cv.gain = v.panel_alpha[1];
         let head = if self.phase == Phase::War {
             let d = self.t - self.war.t0;
             format!(
@@ -954,7 +932,6 @@ impl Battle {
         let w = (v.hud.2 / v.cw).round() as usize;
         // never past the bottom of the panel's slot (small monitors cut the list short)
         let r_end = ((v.hud.1 + v.hud.3) / v.ch).round() as i32;
-        cv.gain = v.panel_alpha[1];
         let mut line = |cv: &mut Canvas, txt: &str, pal: u8, b: f32| {
             // transparent: the scene stays visible behind the status text
             if r < r_end {

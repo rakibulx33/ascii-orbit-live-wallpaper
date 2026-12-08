@@ -600,9 +600,8 @@ struct Scene {
     cam: cam::Cam,
     comets: Vec<Comet>,
     last_procs: u32,
-    /// where the map, console and war report stand (rect px, opacity)
-    placer: panels::Placer,
-    placed: [(panels::R, f32); 3],
+    /// where the map, console and war report stand (rect px)
+    placed: [panels::R; 3],
     /// the full status is shown all the time (configured, and it fits this screen)
     console_pinned: bool,
 }
@@ -634,8 +633,7 @@ impl Scene {
             cam,
             comets: Vec::new(),
             last_procs: 0,
-            placer: panels::Placer::new(),
-            placed: [((0.0, 0.0, 0.0, 0.0), 0.0); 3],
+            placed: [(0.0, 0.0, 0.0, 0.0); 3],
             console_pinned: false,
         }
     }
@@ -707,21 +705,11 @@ impl Scene {
         self.comets.retain(|c| t - c.born < COMET_LIFE);
     }
 
-    /// Decide where the map, console and war report stand this frame: the emptiest corner
-    /// of any monitor, away from the worlds, ships, labels and the title card.
-    fn place(
-        &mut self,
-        dt: f32,
-        g: &Geo,
-        s: &sim::Battle,
-        cfg: &config::Config,
-        ptr: Option<(f32, f32)>,
-    ) {
-        use panels::{Obstacle, Shape};
+    /// Size the map, console and war report and put each in its configured corner.
+    fn place(&mut self, g: &Geo, s: &sim::Battle, cfg: &config::Config, ptr: Option<(f32, f32)>) {
         let (cw, ch) = ((gfx::CELL.0 * g.sc) as f32, (gfx::CELL.1 * g.sc) as f32);
-        let (c, w) = (&self.cam, &self.world);
         // sizes: the console grows to the full status while hovered or when configured
-        let old = self.placed[1].0;
+        let old = self.placed[1];
         let hovered = ptr.is_some_and(|p| {
             old.2 > 0.0
                 && p.0 >= old.0 - 20.0
@@ -742,70 +730,25 @@ impl Scene {
             panels::Spec {
                 size: (40.0 * cw, draw::MAP_H as f32 * ch),
                 active: cfg.hud,
+                at: cfg.places[0],
             },
             panels::Spec {
                 size: (40.0 * cw, rows * ch),
                 active: cfg.hud,
+                at: cfg.places[1],
             },
             panels::Spec {
                 size: (40.0 * cw, 5.0 * ch),
                 active: has_report,
+                at: cfg.places[2],
             },
         ];
-        // what the panels must stay off
-        let mut obs: Vec<Obstacle> = Vec::new();
-        let focus = match self.rig.mode {
-            cam::Mode::Manual => self.rig.focus,
-            cam::Mode::Director => self.rig.focus_body(),
-        };
-        for b in w.bodies() {
-            let Some((x, y, z)) = c.project(w.pos(b)) else {
-                continue;
-            };
-            let r = c.px(cam::World::radius(b), z);
-            // the planet's rings reach 2.6 radii; every world also carries a name tag
-            let reach = if b == cam::Body::Planet {
-                r * 2.4
-            } else {
-                r * 1.15
-            };
-            let wt = if b == focus { 1.6 } else { 1.0 };
-            obs.push(Obstacle {
-                shape: Shape::Circle {
-                    x,
-                    y,
-                    r: reach + cw,
-                },
-                wt,
-            });
-            obs.push(Obstacle {
-                shape: Shape::Rect((x + r * 0.5, y - r * 0.9 - 5.0 * ch, 24.0 * cw, 6.0 * ch)),
-                wt: 0.5,
-            });
-        }
-        for sh in s.ships.iter().filter(|x| x.live()).take(24) {
-            obs.push(Obstacle {
-                shape: Shape::Circle {
-                    x: sh.x,
-                    y: sh.y,
-                    r: cw * 3.0,
-                },
-                wt: 0.3,
-            });
-        }
-        if self.rig.since_cut < 5.0 && cfg.shot_titles {
-            let (tx, ty) = self.title_at(g);
-            obs.push(Obstacle {
-                shape: Shape::Rect((tx - 18.0 * cw, ty - ch, 36.0 * cw, 3.0 * ch)),
-                wt: 0.8,
-            });
-        }
         let area = panels::Area {
             works: g.works.clone(),
             primary: g.primary,
             margin: cw * 2.4,
         };
-        self.placed = self.placer.update(dt, &area, &specs, &obs);
+        self.placed = panels::place(&area, &specs);
     }
 
     /// Where the shot title card stands: low in the middle of the primary monitor.
@@ -830,13 +773,9 @@ impl Scene {
         v.e2 = c.to_cam(cam::cross(w.axis, e1));
         v.cols = g.cols as usize;
         v.rows = g.rows as usize;
-        // panels: where the placer put the map, console and war report
-        for (i, (rect, alpha)) in self.placed.iter().enumerate() {
-            v.panels[i] = *rect;
-            v.panel_alpha[i] = *alpha;
-        }
-        v.hud = self.placed[1].0;
-        v.map = (self.placed[0].0.0, self.placed[0].0.1);
+        v.panels = self.placed;
+        v.hud = self.placed[1];
+        v.map = (self.placed[0].0, self.placed[0].1);
         v.mons = g.mons.clone();
         v.spin = self.spin_ang;
         let body = |p: cam::V3, rad: f32| match c.project(p) {
@@ -929,10 +868,10 @@ impl Scene {
             ring_col: hue_shift(cfg.ring, hue),
             txt: self.txt,
             txt_org: (
-                (self.placed[2].0.0 / (gfx::CELL.0 * g.sc) as f32).round() as i32,
-                (self.placed[2].0.1 / (gfx::CELL.1 * g.sc) as f32).round() as i32,
+                (self.placed[2].0 / (gfx::CELL.0 * g.sc) as f32).round() as i32,
+                (self.placed[2].1 / (gfx::CELL.1 * g.sc) as f32).round() as i32,
             ),
-            txt_amt: 0.9 * self.placed[2].1,
+            txt_amt: if self.placed[2].2 > 0.0 { 0.9 } else { 0.0 },
             seed_org: (
                 (v.c.0 as i32) / (gfx::CELL.0 * g.sc) - 3,
                 (v.c.1 as i32) / (gfx::CELL.1 * g.sc),
@@ -1535,7 +1474,7 @@ fn run(o: Opts) -> Result<(), String> {
             procs: s.snap.nprocs,
         };
         sc.step(dt, raw, &g, &steer, s.moons.len());
-        sc.place(dt, &g, &s, &cfg, raw);
+        sc.place(&g, &s, &cfg, raw);
         s.console_full = sc.console_pinned;
         s.set_view(sc.view(&g, s.life().scale));
         s.set_hover(if hover_ok { raw } else { None });
@@ -1750,10 +1689,7 @@ fn snap(o: Opts) -> Result<(), String> {
         tick(&mut s, &mut fed);
     }
     let mut overlay = vec![0u8; (g.cols * g.rows * 4) as usize];
-    // let the panels find their corners and fade in (three seconds of placing, no sim)
-    for _ in 0..90 {
-        sc.place(1.0 / 30.0, &g, &s, &cfg, raw);
-    }
+    sc.place(&g, &s, &cfg, raw);
     for _ in 0..6 {
         let steer = Steer {
             user: None,
@@ -1762,7 +1698,7 @@ fn snap(o: Opts) -> Result<(), String> {
             procs: s.snap.nprocs,
         };
         sc.step(1.0 / 30.0, raw, &g, &steer, s.moons.len());
-        sc.place(1.0 / 30.0, &g, &s, &cfg, raw);
+        sc.place(&g, &s, &cfg, raw);
         s.console_full = sc.console_pinned;
         s.set_view(sc.view(&g, s.life().scale));
         s.set_hover(raw);
@@ -1853,17 +1789,9 @@ mod tests {
                     );
                 }
             }
-            // panels: place for a few simulated seconds
             s.set_view(sc.view(&g, 1.0));
-            for _ in 0..300 {
-                sc.place(1.0 / 30.0, &g, &s, &cfg, None);
-            }
-            let rects: Vec<panels::R> = sc
-                .placed
-                .iter()
-                .map(|p| p.0)
-                .filter(|r| r.2 > 0.0)
-                .collect();
+            sc.place(&g, &s, &cfg, None);
+            let rects: Vec<panels::R> = sc.placed.iter().copied().filter(|r| r.2 > 0.0).collect();
             assert!(!rects.is_empty(), "{l}: no panels");
             for (i, r) in rects.iter().enumerate() {
                 assert!(
@@ -1912,7 +1840,7 @@ mod tests {
         let cfg = config::parse("console = full");
         let (mut g, mut sc, s) = scene("1920x1080,1920x1080", cam::Shot::Overview);
         g.works[0] = (0.0, 32.0, 1920.0, 977.0);
-        sc.place(1.0 / 30.0, &g, &s, &cfg, None);
+        sc.place(&g, &s, &cfg, None);
         assert!(sc.console_pinned);
     }
 
@@ -1926,7 +1854,7 @@ mod tests {
             ("1080x1920", true),
         ] {
             let (g, mut sc, s) = scene(l, cam::Shot::Overview);
-            sc.place(1.0 / 30.0, &g, &s, &cfg, None);
+            sc.place(&g, &s, &cfg, None);
             assert_eq!(sc.console_pinned, pinned, "{l}");
         }
     }

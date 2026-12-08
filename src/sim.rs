@@ -373,11 +373,10 @@ pub struct View {
     pub gate: (f32, f32, f32),
     /// disk moons: (x, y, depth toward the viewer relative to the planet centre in px, radius px)
     pub moon_at: Vec<(f32, f32, f32, f32)>,
-    /// top-left corner of the system map (px)
+    /// where the system map stands: its top-left corner (px)
     pub map: (f32, f32),
-    /// placed panels (map, console, war report): x, y, w, h px and opacity
+    /// placed panels (map, console, war report): x, y, w, h px
     pub panels: [(f32, f32, f32, f32); 3],
-    pub panel_alpha: [f32; 3],
     /// monitor rectangles (canvas px): labels and panels stay inside one
     pub mons: Vec<(f32, f32, f32, f32)>,
 }
@@ -422,7 +421,6 @@ impl View {
             moon_at: Vec::new(),
             map: (24.0, 24.0),
             panels: [(0.0, 0.0, 0.0, 0.0); 3],
-            panel_alpha: [1.0; 3],
             mons: Vec::new(),
         }
     }
