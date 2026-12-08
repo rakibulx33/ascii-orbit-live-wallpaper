@@ -32,7 +32,6 @@ pub struct Place {
 pub struct Area {
     /// work areas (no top bar or dock), canvas-relative
     pub works: Vec<R>,
-    pub primary: usize,
     pub margin: f32,
 }
 
@@ -56,17 +55,10 @@ impl Area {
     }
 
     fn rect(&self, at: Place, size: (f32, f32)) -> R {
-        let mon = self.monitor(at);
-        let (w, m) = (self.works[mon], self.margin);
+        let (w, m) = (self.works[self.monitor(at)], self.margin);
         let (pw, ph) = (size.0.min(w.2 - 2.0 * m), size.1.min(w.3 - 2.0 * m));
         let x = if at.corner & 1 == 0 {
-            // the primary keeps clear of the desktop-icon column
-            let left = if mon == self.primary {
-                (w.2 * 0.08).max(m)
-            } else {
-                m
-            };
-            w.0 + left
+            w.0 + m
         } else {
             w.0 + w.2 - pw - m
         };
@@ -130,17 +122,16 @@ mod tests {
         Area {
             // listed right-hand monitor first: screens count by position, not by index
             works: vec![(1920.0, 0.0, 1920.0, 1080.0), (0.0, 32.0, 1920.0, 1048.0)],
-            primary: 1,
             margin: 24.0,
         }
     }
 
     #[test]
-    fn defaults_take_the_outer_corners_clear_of_the_icons() {
+    fn defaults_take_the_outer_corners_with_an_equal_margin() {
         let out = place(&two(), &specs([(0, 0), (1, 0), (2, 0)]));
-        assert_eq!((out[0].0, out[0].1), (1920.0 * 0.08, 56.0));
+        assert_eq!((out[0].0, out[0].1), (24.0, 56.0));
         assert_eq!((out[1].0, out[1].1), (3840.0 - 424.0, 24.0));
-        assert!((out[2].0 - 153.6).abs() < 0.01 && out[2].1 == 1080.0 - 114.0);
+        assert_eq!((out[2].0, out[2].1), (24.0, 1080.0 - 114.0));
     }
 
     #[test]
@@ -177,7 +168,6 @@ mod tests {
         let w = (0.0, 0.0, 800.0, 600.0);
         let a = Area {
             works: vec![w],
-            primary: 0,
             margin: 24.0,
         };
         for r in place(&a, &specs([(0, 0); 3])) {

@@ -745,7 +745,6 @@ impl Scene {
         ];
         let area = panels::Area {
             works: g.works.clone(),
-            primary: g.primary,
             margin: cw * 2.4,
         };
         self.placed = panels::place(&area, &specs);
